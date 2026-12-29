@@ -34,7 +34,7 @@ local Toggles = {}
 local Options = {}
 
 -- [Library Core & State]
-local Library = {
+local Library: { [string]: any } = {
     -- Platform & Root UI
     LocalPlayer = LocalPlayer,
     DevicePlatform = nil,
@@ -59,22 +59,6 @@ local Library = {
     Notifications = {},
     Dialogues = {},
     ActiveDialog = nil,
-
-    -- Status Panel
-    StatusPanels = {},
-    StatusState = {
-        Task = "Idle",
-        State = "Idle",
-        Detail = "Waiting for activity...",
-        Target = nil,
-        Progress = nil,
-        ProgressText = nil,
-        StartedAt = nil,
-        Metrics = {},
-        MetricOrder = {},
-        Logs = {},
-        MaxLogs = 6,
-    },
 
     -- Visual & Animation Settings
     ToggleKeybind = Enum.KeyCode.RightControl,
@@ -114,7 +98,6 @@ local Library = {
     Throttles = {},
     SignalGroups = {},
     ActiveLoops = {},
-    ActiveFeatures = {},
     Signals = {},
     UnloadSignals = {},
     OnObjectChanged = Instance.new("BindableEvent"),
@@ -130,10 +113,10 @@ local Library = {
         BackgroundColor = Color3.fromRGB(15, 15, 15),
         ChromeColor = Color3.fromRGB(8, 8, 8),
         MainColor = Color3.fromRGB(25, 25, 25),
-        AccentColor = Color3.fromHex("0071fc"),
-        ToggleColor = Color3.fromHex("0071fc"),
-        SliderColor = Color3.fromHex("0071fc"),
-        TabIndicatorColor = Color3.fromHex("0071fc"),
+        AccentColor = Color3.new(1, 1, 1),
+        ToggleColor = Color3.new(1, 1, 1),
+        SliderColor = Color3.new(1, 1, 1),
+        TabIndicatorColor = Color3.new(1, 1, 1),
         OutlineColor = Color3.fromRGB(40, 40, 40),
         FontColor = Color3.new(1, 1, 1),
         Font = Font.fromEnum(Enum.Font.BuilderSans),
@@ -250,6 +233,7 @@ local Templates = {
         Width = nil,
         BackdropTransparency = 0.5,
         BlurBackground = false,
+        InstantTransition = false,
         StartHidden = false,
         AutoDestroy = false,
         AutoDismiss = true,
@@ -270,13 +254,6 @@ local Templates = {
 
         Risky = false,
         Disabled = false,
-        Visible = true,
-    },
-    StatusPanel = {
-        ShowMetrics = true,
-        ShowLogs = true,
-        IdleAsset = "rbxassetid://96374194428433",
-        MaxLogs = 5,
         Visible = true,
     },
     Input = {
@@ -564,7 +541,8 @@ function SearchUtil.FilterElementList(Elements, ParentMatch, Search)
         elseif ElementInfo.SubButton then
             local Visible = false
             local TextMatch = ParentMatch or (ElementInfo.Text and ElementInfo.Text:lower():find(Search, 1, true))
-            local SubTextMatch = ParentMatch or (ElementInfo.SubButton.Text and ElementInfo.SubButton.Text:lower():find(Search, 1, true))
+            local SubTextMatch = ParentMatch
+                or (ElementInfo.SubButton.Text and ElementInfo.SubButton.Text:lower():find(Search, 1, true))
 
             if TextMatch and ElementInfo.Visible then
                 Visible = true
@@ -588,7 +566,8 @@ function SearchUtil.FilterElementList(Elements, ParentMatch, Search)
             continue
         end
 
-        local Visible = (ParentMatch or (ElementInfo.Text and ElementInfo.Text:lower():find(Search, 1, true))) and ElementInfo.Visible
+        local Visible = (ParentMatch or (ElementInfo.Text and ElementInfo.Text:lower():find(Search, 1, true)))
+            and ElementInfo.Visible
         ElementInfo.Holder.Visible = Visible == true
         if Visible then
             VisibleElements += 1
@@ -1004,7 +983,9 @@ function Library:SetDPIScale(DPIScale: number)
         for _, Tab in Library.Tabs do
             if Tab.Groupboxes then
                 for _, Groupbox in Tab.Groupboxes do
-                    if Groupbox.Resize then Groupbox:Resize(true) end
+                    if Groupbox.Resize then
+                        Groupbox:Resize(true)
+                    end
                 end
             end
             if Tab.Tabboxes then
@@ -1118,7 +1099,11 @@ function FeatureUtil.NormalizeAsyncInvocation(contextOrCallback, callbackOrArg, 
     if type(contextOrCallback) == "string" and contextOrCallback ~= "" and type(callbackOrArg) == "function" then
         return contextOrCallback, callbackOrArg, FeatureUtil.PackArgs(...)
     end
-    if type(contextOrCallback) == "table" and type(contextOrCallback.Name) == "string" and type(callbackOrArg) == "function" then
+    if
+        type(contextOrCallback) == "table"
+        and type(contextOrCallback.Name) == "string"
+        and type(callbackOrArg) == "function"
+    then
         return contextOrCallback.Name, callbackOrArg, FeatureUtil.PackArgs(...)
     end
     return nil, nil, nil
@@ -1314,333 +1299,6 @@ function Library:DestroyAllNamedTaskLoops()
     end
 end
 
--- [Status State & Formatting]
-local StatusInternal = {
-    LogLevelColors = {
-        info = "#D8D8D8",
-        success = "#50DC78",
-        warn = "#FFFF00",
-        error = "#FF5050",
-    },
-    RefreshThread = nil,
-    ClockThread = nil,
-}
-
-function StatusInternal.EscapeRichText(str): string
-    local escaped = tostring(str or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
-    return escaped
-end
-
-function StatusInternal.FormatElapsed(seconds)
-    local total = math.max(math.floor(tonumber(seconds) or 0), 0)
-    local h = math.floor(total / 3600)
-    local m = math.floor((total % 3600) / 60)
-    local s = total % 60
-    if h > 0 then
-        return string.format("%02d:%02d:%02d", h, m, s)
-    end
-    return string.format("%02d:%02d", m, s)
-end
-
-function StatusInternal.RefreshPanels()
-    if Library.Unloaded then
-        return
-    end
-
-    for _, panel in Library.StatusPanels do
-        if type(panel) == "table" and type(panel.Refresh) == "function" then
-            local ok, err = pcall(panel.Refresh, panel)
-            if not ok then
-                Library:WarnThrottled("StatusRefreshError", 2, "[Library] StatusPanel refresh error: " .. tostring(err))
-            end
-        end
-    end
-end
-
-function StatusInternal.EnsureClock()
-    if StatusInternal.ClockThread or Library.Unloaded then
-        return
-    end
-    if Library.StatusState.StartedAt == nil or #Library.StatusPanels == 0 then
-        return
-    end
-
-    StatusInternal.ClockThread = task.spawn(function()
-        while not Library.Unloaded and Library.StatusState.StartedAt ~= nil and #Library.StatusPanels > 0 do
-            task.wait(1)
-            if Library.Unloaded or Library.StatusState.StartedAt == nil or #Library.StatusPanels == 0 then
-                break
-            end
-            StatusInternal.RefreshPanels()
-        end
-        StatusInternal.ClockThread = nil
-    end)
-end
-
-function StatusInternal.ScheduleRefresh()
-    if Library.Unloaded then
-        return
-    end
-    StatusInternal.EnsureClock()
-    if StatusInternal.RefreshThread then
-        return
-    end
-
-    StatusInternal.RefreshThread = task.delay(0.08, function()
-        StatusInternal.RefreshThread = nil
-        StatusInternal.RefreshPanels()
-    end)
-end
-
-function StatusInternal.ApplyTargetAndProgress(state, fields, resetMissing)
-    if fields.Target == false or fields.Target == "" then
-        state.Target = nil
-    elseif fields.Target ~= nil then
-        state.Target = tostring(fields.Target)
-    elseif resetMissing then
-        state.Target = nil
-    end
-
-    if fields.Progress == false then
-        state.Progress = nil
-        state.ProgressText = nil
-    elseif type(fields.Progress) == "number" then
-        state.Progress = math.clamp(fields.Progress, 0, 1)
-        if resetMissing then
-            state.ProgressText = fields.ProgressText ~= nil and tostring(fields.ProgressText) or nil
-        end
-    elseif resetMissing then
-        state.Progress = nil
-        state.ProgressText = nil
-    end
-
-    if not resetMissing then
-        if fields.ProgressText == false or fields.ProgressText == "" then
-            state.ProgressText = nil
-        elseif fields.ProgressText ~= nil then
-            state.ProgressText = tostring(fields.ProgressText)
-        end
-    end
-end
-
-function Library:SetStatus(Info)
-    local state = Library.StatusState
-    if type(Info) == "string" then
-        Info = {
-            State = "Running",
-            Detail = Info,
-        }
-    elseif type(Info) ~= "table" then
-        return
-    end
-
-    local prevTask = state.Task
-    local nextState = type(Info.State) == "string" and Info.State ~= "" and Info.State or "Running"
-    local nextTask = type(Info.Task) == "string" and Info.Task ~= "" and Info.Task or (if nextState == "Idle" then "Idle" else state.Task)
-
-    state.Task = nextTask
-    state.State = nextState
-    if Info.Detail ~= nil then
-        state.Detail = tostring(Info.Detail)
-    elseif nextState == "Idle" then
-        state.Detail = "Waiting for activity..."
-    end
-
-    StatusInternal.ApplyTargetAndProgress(state, Info, true)
-
-    if nextState == "Idle" then
-        state.StartedAt = nil
-    elseif prevTask ~= nextTask or state.StartedAt == nil then
-        state.StartedAt = os.clock()
-    end
-
-    StatusInternal.ScheduleRefresh()
-end
-
-function Library:UpdateStatus(Patch)
-    if type(Patch) ~= "table" then
-        return
-    end
-
-    local state = Library.StatusState
-    if type(Patch.Task) == "string" and Patch.Task ~= "" then
-        if state.Task ~= Patch.Task then
-            state.StartedAt = os.clock()
-        end
-        state.Task = Patch.Task
-    end
-    if type(Patch.State) == "string" and Patch.State ~= "" then
-        state.State = Patch.State
-        if Patch.State == "Idle" then
-            state.StartedAt = nil
-        elseif state.StartedAt == nil then
-            state.StartedAt = os.clock()
-        end
-    end
-    if Patch.Detail ~= nil then
-        state.Detail = tostring(Patch.Detail)
-    end
-    StatusInternal.ApplyTargetAndProgress(state, Patch, false)
-
-    StatusInternal.ScheduleRefresh()
-end
-
-function Library:ClearStatus(TaskName)
-    local state = Library.StatusState
-    if TaskName ~= nil and state.Task ~= TaskName then
-        return
-    end
-
-    state.Task = "Idle"
-    state.State = "Idle"
-    state.Detail = "Waiting for activity..."
-    state.Target = nil
-    state.Progress = nil
-    state.ProgressText = nil
-    state.StartedAt = nil
-
-    StatusInternal.ScheduleRefresh()
-end
-
-function Library:SetStatusMetric(Key, Value)
-    if type(Key) ~= "string" or Key == "" then
-        return
-    end
-
-    local state = Library.StatusState
-    if Value == nil then
-        state.Metrics[Key] = nil
-        Library:RemoveArrayItem(state.MetricOrder, Key)
-    else
-        if state.Metrics[Key] == nil then
-            table.insert(state.MetricOrder, Key)
-        end
-        state.Metrics[Key] = Value
-    end
-
-    StatusInternal.ScheduleRefresh()
-end
-
-function Library:IncrementStatusMetric(Key, Delta)
-    if type(Key) ~= "string" or Key == "" then
-        return
-    end
-
-    local current = tonumber(Library.StatusState.Metrics[Key]) or 0
-    Library:SetStatusMetric(Key, current + (tonumber(Delta) or 1))
-end
-
-function Library:PushStatusLog(Message, Level)
-    if Message == nil then
-        return
-    end
-
-    local text = tostring(Message)
-    if text == "" then
-        return
-    end
-
-    local state = Library.StatusState
-    local level = type(Level) == "string" and Level:lower() or "info"
-    if not StatusInternal.LogLevelColors[level] then
-        level = "info"
-    end
-
-    table.insert(state.Logs, {
-        Time = os.date("%H:%M:%S"),
-        Text = text,
-        Level = level,
-    })
-
-    local maxKeep = math.max(tonumber(state.MaxLogs) or 6, 1)
-    while #state.Logs > maxKeep do
-        table.remove(state.Logs, 1)
-    end
-
-    StatusInternal.ScheduleRefresh()
-end
-
-function Library:ClearStatusLogs()
-    table.clear(Library.StatusState.Logs)
-    StatusInternal.ScheduleRefresh()
-end
-
-function Library:FormatStatusText()
-    local state = Library.StatusState
-    local lines = {}
-    local taskName = tostring(state.Task or "Idle")
-    local stateName = tostring(state.State or "Idle")
-    if taskName == stateName then
-        table.insert(lines, string.format("[%s]", stateName))
-    else
-        table.insert(lines, string.format("[%s - %s]", taskName, stateName))
-    end
-    if type(state.Detail) == "string" and state.Detail ~= "" then
-        table.insert(lines, state.Detail)
-    end
-    if type(state.Target) == "string" and state.Target ~= "" then
-        table.insert(lines, "Target: " .. state.Target)
-    end
-    for _, key in state.MetricOrder do
-        local val = state.Metrics[key]
-        if val ~= nil then
-            table.insert(lines, string.format("%s: %s", tostring(key), tostring(val)))
-        end
-    end
-    if #state.Logs > 0 then
-        table.insert(lines, "Activity:")
-        for i = #state.Logs, 1, -1 do
-            local entry = state.Logs[i]
-            table.insert(lines, string.format("[%s] %s", tostring(entry.Time), tostring(entry.Text)))
-        end
-    end
-    return table.concat(lines, "\n")
-end
-
-local function upsertActiveFeatureStatus(featureName, statusPayload, isPatch)
-    local activeEntry
-    for _, item in Library.ActiveFeatures do
-        if item.Name == featureName then
-            activeEntry = item
-            break
-        end
-    end
-    if not activeEntry then
-        activeEntry = { Name = featureName, Status = nil }
-        table.insert(Library.ActiveFeatures, activeEntry)
-    end
-    if statusPayload == nil then
-        return activeEntry
-    end
-    if isPatch and type(activeEntry.Status) == "table" then
-        for key, value in statusPayload do
-            activeEntry.Status[key] = value
-        end
-    else
-        activeEntry.Status = table.clone(statusPayload)
-    end
-    return activeEntry
-end
-
-local function removeActiveFeatureStatus(featureName)
-    for index = #Library.ActiveFeatures, 1, -1 do
-        if Library.ActiveFeatures[index].Name == featureName then
-            table.remove(Library.ActiveFeatures, index)
-        end
-    end
-
-    if Library.StatusState and Library.StatusState.Task == featureName then
-        for index = #Library.ActiveFeatures, 1, -1 do
-            local candidateEntry = Library.ActiveFeatures[index]
-            if type(candidateEntry.Status) == "table" then
-                Library:SetStatus(candidateEntry.Status)
-                return
-            end
-        end
-        Library:ClearStatus(featureName)
-    end
-end
-
 function Library:RegisterFeature(Config)
     assert(type(Config) == "table" and type(Config.Name) == "string" and Config.Name ~= "", "Feature Name required")
 
@@ -1667,55 +1325,6 @@ function Library:RegisterFeature(Config)
                     fn(makeContext(token))
                 end)
             end,
-            SetStatus = function(info)
-                if not isTokenActive() then
-                    return
-                end
-                local payload
-                if type(info) == "string" then
-                    payload = { Task = name, State = "Running", Detail = info }
-                elseif type(info) == "table" then
-                    payload = table.clone(info)
-                    payload.Task = payload.Task or name
-                    payload.State = payload.State or "Running"
-                end
-                if payload then
-                    upsertActiveFeatureStatus(name, payload, false)
-                    Library:SetStatus(payload)
-                end
-            end,
-            UpdateStatus = function(patch)
-                if not isTokenActive() or type(patch) ~= "table" then
-                    return
-                end
-                local payload = table.clone(patch)
-                if Library.StatusState.Task == "Idle" and not payload.Task then
-                    payload.Task = name
-                end
-                upsertActiveFeatureStatus(name, payload, true)
-                Library:UpdateStatus(payload)
-            end,
-            ClearStatus = function()
-                Library:ClearStatus(name)
-            end,
-            SetMetric = function(key, value)
-                if not isTokenActive() then
-                    return
-                end
-                Library:SetStatusMetric(key, value)
-            end,
-            IncrementMetric = function(key, delta)
-                if not isTokenActive() then
-                    return
-                end
-                Library:IncrementStatusMetric(key, delta)
-            end,
-            Log = function(message, level)
-                if not isTokenActive() then
-                    return
-                end
-                Library:PushStatusLog(message, level)
-            end,
         }
     end
 
@@ -1731,31 +1340,16 @@ function Library:RegisterFeature(Config)
                 Library:WarnAsyncThrottled("FeatureStop:" .. name, err)
             end
         end
-        removeActiveFeatureStatus(name)
     end
 
     local function enable()
-        if Library.Unloaded then return end
+        if Library.Unloaded then
+            return
+        end
         disable()
         currentToken += 1
         active = true
         local ctx = makeContext(currentToken)
-        upsertActiveFeatureStatus(name, nil, false)
-        if Config.Status ~= nil then
-            local statusVal = Config.Status
-            if type(statusVal) == "function" then
-                local ok, res = xpcall(statusVal, debug.traceback, ctx)
-                if ok and res ~= nil then
-                    ctx.SetStatus(res)
-                elseif not ok then
-                    Library:WarnAsyncThrottled("FeatureStatus:" .. name, res)
-                end
-            else
-                ctx.SetStatus(statusVal)
-            end
-        elseif Config.AutoStatus == true then
-            ctx.SetStatus({ Task = name, State = "Running", Detail = name })
-        end
         if type(Config.Start) == "function" then
             local ok, err = xpcall(Config.Start, debug.traceback, ctx)
             if not ok then
@@ -1777,7 +1371,9 @@ function Library:RegisterFeature(Config)
 
     if option and type(option.OnChanged) == "function" then
         option:OnChanged(function(value)
-            if Library.Unloaded then return end
+            if Library.Unloaded then
+                return
+            end
             if type(Config.OnOptionChanged) == "function" then
                 if not toggle or toggle.Value == true then
                     local ok, err = xpcall(Config.OnOptionChanged, debug.traceback, value, makeContext(currentToken))
@@ -1800,7 +1396,9 @@ function Library:RegisterFeature(Config)
             char:WaitForChild("HumanoidRootPart", 5)
             Library:TaskSpawn(function()
                 task.wait(0.25)
-                if Library.Unloaded or currentToken ~= capturedToken then return end
+                if Library.Unloaded or currentToken ~= capturedToken then
+                    return
+                end
                 if not toggle or toggle.Value == true then
                     enable()
                 end
@@ -1815,7 +1413,9 @@ function Library:RegisterFeature(Config)
 
     if Config.SyncInitial ~= false then
         Library:TaskDefer(function()
-            if Library.Unloaded then return end
+            if Library.Unloaded then
+                return
+            end
             if toggle then
                 if toggle.Value == true then
                     enable()
@@ -1865,9 +1465,7 @@ function Library:GetCustomIcon(IconName: any)
         return nil
     end
 
-    local url = if typeof(IconName) == "number"
-        then string.format("rbxassetid://%d", IconName)
-        else IconName
+    local url = if typeof(IconName) == "number" then string.format("rbxassetid://%d", IconName) else IconName
 
     return {
         Url = url,
@@ -1900,7 +1498,6 @@ local function FillInstance(Table: { [string]: any }, Object: GuiObject)
     for key, value in Table do
         if ThemeProperties[key] then
             ThemeProperties[key] = nil
-        
         elseif key ~= "Text" then
             local SchemeValue = SchemeUtil.GetValue(value)
 
@@ -2028,7 +1625,10 @@ end
 local BoundsCache, BoundsCount = {}, 0
 function Library:GetTextBounds(Text: string, textFont: Font, Size: number, Width: number?): (number, number)
     local resolvedWidth = math.floor(Width or workspace.CurrentCamera.ViewportSize.X - 32)
-    local key = table.concat({ textFont.Family, textFont.Weight.Name, textFont.Style.Name, tostring(Size), tostring(resolvedWidth), Text }, "|")
+    local key = table.concat(
+        { textFont.Family, textFont.Weight.Name, textFont.Style.Name, tostring(Size), tostring(resolvedWidth), Text },
+        "|"
+    )
     local hit = BoundsCache[key]
     if hit then
         return hit[1], hit[2]
@@ -2137,6 +1737,860 @@ function Library:RemoveTableReference(container, key, value)
             end
             break
         end
+    end
+end
+
+-- [AutoSave]
+do
+    local HttpService = _HttpService
+    local cloneFn = (type(clonefunction) == "function" and clonefunction)
+        or (type(copyfunction) == "function" and copyfunction)
+        or function(func)
+            return func
+        end
+
+    local RawFS = {
+        isfolder = type(isfolder) == "function" and cloneFn(isfolder) or nil,
+        isfile = type(isfile) == "function" and cloneFn(isfile) or nil,
+        readfile = type(readfile) == "function" and cloneFn(readfile) or nil,
+        writefile = type(writefile) == "function" and cloneFn(writefile) or nil,
+        delfile = type(delfile) == "function" and cloneFn(delfile) or nil,
+        makefolder = type(makefolder) == "function" and cloneFn(makefolder) or nil,
+    }
+
+    local File = {}
+
+    function File.IsFile(path)
+        if type(RawFS.isfile) ~= "function" or type(path) ~= "string" or path == "" then
+            return false
+        end
+        local ok, result = pcall(RawFS.isfile, path)
+        return ok and result == true
+    end
+
+    function File.IsFolder(path)
+        if type(RawFS.isfolder) ~= "function" or type(path) ~= "string" or path == "" then
+            return false
+        end
+        local ok, result = pcall(RawFS.isfolder, path)
+        return ok and result == true
+    end
+
+    function File.ReadFile(path)
+        if type(RawFS.readfile) ~= "function" or type(path) ~= "string" or path == "" or not File.IsFile(path) then
+            return false, nil, "invalid file"
+        end
+        local ok, data = pcall(RawFS.readfile, path)
+        if not ok or type(data) ~= "string" then
+            return false, nil, tostring(ok and "invalid file data" or data)
+        end
+        return true, data
+    end
+
+    function File.WriteFile(path, data)
+        if type(RawFS.writefile) ~= "function" then
+            return false, "writefile unavailable"
+        end
+        if type(path) ~= "string" or path == "" or type(data) ~= "string" then
+            return false, "invalid write arguments"
+        end
+        local ok, err = pcall(RawFS.writefile, path, data)
+        if not ok then
+            return false, tostring(err)
+        end
+        return true
+    end
+
+    function File.DeleteFile(path)
+        if type(path) ~= "string" or path == "" or not File.IsFile(path) then
+            return true
+        end
+        if type(RawFS.delfile) ~= "function" then
+            return false, "delfile unavailable"
+        end
+        local ok, err = pcall(RawFS.delfile, path)
+        if not ok then
+            return false, tostring(err)
+        end
+        return true
+    end
+
+    function File.MakeFolder(path)
+        if type(path) ~= "string" or path == "" then
+            return false, "invalid folder path"
+        end
+        if File.IsFolder(path) then
+            return true
+        end
+        if type(RawFS.makefolder) ~= "function" then
+            return false, "makefolder unavailable"
+        end
+        local ok, err = pcall(RawFS.makefolder, path)
+        if not ok then
+            return false, tostring(err)
+        end
+        return true
+    end
+
+    function File.EncodeJson(data)
+        local ok, encoded = pcall(HttpService.JSONEncode, HttpService, data)
+        if not ok or type(encoded) ~= "string" then
+            return false, nil, tostring(ok and "invalid encoded json" or encoded)
+        end
+        return true, encoded
+    end
+
+    function File.DecodeJson(text)
+        if type(text) ~= "string" or text == "" then
+            return false, nil, "empty json"
+        end
+        local ok, decoded = pcall(HttpService.JSONDecode, HttpService, text)
+        if not ok then
+            return false, nil, tostring(decoded)
+        end
+        if type(decoded) ~= "table" then
+            return false, nil, "invalid json structure"
+        end
+        return true, decoded
+    end
+
+    function File.WriteJsonVerified(path, encodedJson)
+        if File.IsFile(path) then
+            local prevOk, prevText = File.ReadFile(path)
+            if prevOk and prevText ~= "" and prevText ~= encodedJson then
+                File.WriteFile(path .. ".bak", prevText)
+            end
+        end
+
+        local writeOk, writeErr = File.WriteFile(path, encodedJson)
+        if not writeOk then
+            return false, "failed to write file: " .. tostring(writeErr)
+        end
+
+        local readOk, writtenText, readErr = File.ReadFile(path)
+        if not readOk then
+            return false, "failed to verify file: " .. tostring(readErr)
+        end
+        if writtenText ~= encodedJson then
+            return false, "file verification failed"
+        end
+        return true
+    end
+
+    function File.ReadJsonWithBackup(path)
+        local readOk, rawText, readErr = File.ReadFile(path)
+        if readOk then
+            local decodeOk, decoded, decodeErr = File.DecodeJson(rawText)
+            if decodeOk then
+                return true, decoded, false, nil
+            end
+            readErr = decodeErr
+        end
+
+        local backupPath = path .. ".bak"
+        local backupOk, backupText = File.ReadFile(backupPath)
+        if backupOk then
+            local backupDecodeOk, backupDecoded = File.DecodeJson(backupText)
+            if backupDecodeOk then
+                File.WriteFile(path, backupText)
+                return true, backupDecoded, true, nil
+            end
+        end
+
+        return false, nil, false, readErr or "invalid file"
+    end
+
+    local SaveFileName = "autosave.json"
+    local AutoSaveConfig = {
+        Folder = "Settings",
+        SubFolder = LocalPlayer.Name,
+        Debounce = 1,
+    }
+
+    local state = {
+        initialized = false,
+        destroyed = false,
+        dirty = false,
+        timer = nil,
+        lastJson = nil,
+        connection = nil,
+        foldersReady = false,
+        suppress = 0,
+        generation = 0,
+        pending = {},
+        pendingWorker = nil,
+    }
+
+    local function getFolderPath()
+        local root = AutoSaveConfig.Folder
+        local subFolder = AutoSaveConfig.SubFolder
+        if type(subFolder) == "string" and subFolder ~= "" then
+            return root .. "/" .. subFolder
+        end
+        return root
+    end
+
+    local function ensureFolders()
+        if state.foldersReady then
+            return true
+        end
+
+        local root = AutoSaveConfig.Folder
+        local okAll = true
+        local rootParts = root:split("/")
+        for idx = 1, #rootParts do
+            local segment = table.concat(rootParts, "/", 1, idx)
+            if segment ~= "" and not File.MakeFolder(segment) then
+                okAll = false
+            end
+        end
+
+        local subFolder = AutoSaveConfig.SubFolder
+        if type(subFolder) == "string" and subFolder ~= "" then
+            local prefix = root
+            for _, part in subFolder:split("/") do
+                if part ~= "" then
+                    prefix ..= "/" .. part
+                    if not File.MakeFolder(prefix) then
+                        okAll = false
+                    end
+                end
+            end
+        end
+
+        if okAll then
+            state.foldersReady = true
+        end
+        return okAll
+    end
+
+    local function getSavePath(createFolder)
+        if createFolder then
+            ensureFolders()
+        end
+        return getFolderPath() .. "/" .. SaveFileName
+    end
+
+    local function serializeDropdownValue(option)
+        local value = option.Value
+        if option.Multi then
+            local selected = {}
+            for key, active in value or {} do
+                if active then
+                    if option.SpecialType == "Player" and typeof(key) == "Instance" then
+                        selected[#selected + 1] = key.Name
+                    else
+                        selected[#selected + 1] = key
+                    end
+                end
+            end
+            table.sort(selected, function(a, b)
+                return tostring(a) < tostring(b)
+            end)
+            return selected
+        end
+
+        if option.SpecialType == "Player" then
+            if typeof(value) == "Instance" then
+                return value.Name
+            elseif type(value) == "string" and value ~= "" then
+                return value
+            end
+            return nil
+        end
+
+        return value
+    end
+
+    local function pendingDropdownValue(entry)
+        if type(entry.selected) == "table" then
+            return entry.selected
+        end
+        if entry.multi then
+            local selected = {}
+            for key, active in entry.value or {} do
+                if active then
+                    selected[#selected + 1] = key
+                end
+            end
+            if type(entry.entries) == "table" then
+                for _, item in entry.entries do
+                    if type(item) == "table" and item.value ~= nil then
+                        selected[#selected + 1] = item.value
+                    end
+                end
+            end
+            table.sort(selected, function(a, b)
+                return tostring(a) < tostring(b)
+            end)
+            return selected
+        end
+        return entry.value
+    end
+
+    local function serializeState()
+        local toggles = {}
+        local sliders = {}
+        local inputs = {}
+        local dropdowns = {}
+        local keybinds = {}
+
+        for idx, toggle in Library.Toggles do
+            toggles[idx] = toggle.Value == true
+        end
+
+        for idx, option in Library.Options do
+            local optionType = option.Type
+            if optionType == "Slider" then
+                local numberValue = tonumber(option.Value)
+                if numberValue ~= nil then
+                    sliders[idx] = numberValue
+                end
+            elseif optionType == "Input" then
+                inputs[idx] = tostring(option.Value or "")
+            elseif optionType == "Dropdown" then
+                local value = serializeDropdownValue(option)
+                if value ~= nil then
+                    dropdowns[idx] = value
+                end
+            elseif optionType == "Keybind" then
+                keybinds[idx] = {
+                    key = option.Value or "None",
+                    mode = option.Mode or "Toggle",
+                    modifiers = option.Modifiers or {},
+                }
+            end
+        end
+
+        for idx, entry in state.pending do
+            local entryType = entry.type
+            if entryType == "Toggle" then
+                if toggles[idx] == nil then
+                    toggles[idx] = entry.value == true
+                end
+            elseif entryType == "Slider" then
+                if sliders[idx] == nil then
+                    local numberValue = tonumber(entry.value)
+                    if numberValue ~= nil then
+                        sliders[idx] = numberValue
+                    end
+                end
+            elseif entryType == "Input" then
+                if inputs[idx] == nil and type(entry.text) == "string" then
+                    inputs[idx] = entry.text
+                end
+            elseif entryType == "Dropdown" then
+                if dropdowns[idx] == nil then
+                    local value = pendingDropdownValue(entry)
+                    if value ~= nil then
+                        dropdowns[idx] = value
+                    end
+                end
+            elseif entryType == "Keybind" then
+                if keybinds[idx] == nil then
+                    keybinds[idx] = {
+                        key = entry.key or "None",
+                        mode = entry.mode or "Toggle",
+                        modifiers = type(entry.modifiers) == "table" and entry.modifiers or {},
+                    }
+                end
+            end
+        end
+
+        local payload: { [string]: any } = { version = 2 }
+        if next(toggles) ~= nil then
+            payload.toggles = toggles
+        end
+        if next(sliders) ~= nil then
+            payload.sliders = sliders
+        end
+        if next(inputs) ~= nil then
+            payload.inputs = inputs
+        end
+        if next(dropdowns) ~= nil then
+            payload.dropdowns = dropdowns
+        end
+        if next(keybinds) ~= nil then
+            payload.keybinds = keybinds
+        end
+
+        return payload
+    end
+
+    local legacyKeybindIds = {
+        SpeedKey = "SpeedKeybind",
+        FlightKey = "FlightKeybind",
+        FreecamKey = "FreecamKeybind",
+    }
+
+    local function normalizeDecoded(decoded)
+        if type(decoded) ~= "table" then
+            return nil, "decode error"
+        end
+
+        local entries = {}
+
+        if decoded.version == 2 then
+            for idx, value in decoded.toggles or {} do
+                entries[#entries + 1] = { type = "Toggle", idx = idx, value = value == true }
+            end
+            for idx, value in decoded.sliders or {} do
+                local numberValue = tonumber(value)
+                if numberValue ~= nil then
+                    entries[#entries + 1] = { type = "Slider", idx = idx, value = numberValue }
+                end
+            end
+            for idx, value in decoded.inputs or {} do
+                if type(value) == "string" then
+                    entries[#entries + 1] = { type = "Input", idx = idx, text = value }
+                end
+            end
+            for idx, value in decoded.dropdowns or {} do
+                if type(value) == "table" then
+                    entries[#entries + 1] = { type = "Dropdown", idx = idx, selected = value, multi = true }
+                elseif value ~= nil then
+                    entries[#entries + 1] = {
+                        type = "Dropdown",
+                        idx = idx,
+                        value = value,
+                        label = tostring(value),
+                        multi = false,
+                    }
+                end
+            end
+            for idx, value in decoded.keybinds or {} do
+                if type(value) == "table" then
+                    entries[#entries + 1] = {
+                        type = "Keybind",
+                        idx = idx,
+                        key = value.key or "None",
+                        mode = value.mode,
+                        modifiers = type(value.modifiers) == "table" and value.modifiers or {},
+                    }
+                end
+            end
+            return entries
+        end
+
+        if type(decoded.objects) ~= "table" then
+            return nil, "decode error"
+        end
+
+        for _, object in decoded.objects do
+            if type(object) ~= "table" or type(object.idx) ~= "string" then
+                return nil, "invalid config object"
+            end
+            if object.type == "KeyPicker" then
+                object.type = "Keybind"
+            end
+            if object.type == "Keybind" then
+                object.idx = legacyKeybindIds[object.idx] or object.idx
+            end
+            entries[#entries + 1] = object
+        end
+
+        return entries
+    end
+
+    local function resolveDropdownValue(values, rawValue, fallbackLabel)
+        if rawValue == nil then
+            return nil
+        end
+        if values and table.find(values, rawValue) then
+            return rawValue
+        end
+        local lookup = fallbackLabel ~= nil and fallbackLabel or rawValue
+        for _, candidate in values or {} do
+            if tostring(candidate) == tostring(lookup) then
+                return candidate
+            end
+        end
+        return rawValue
+    end
+
+    local function setDropdownValue(option, value)
+        if option.Multi or option.Value ~= value then
+            if type(option.SetPendingValue) == "function" then
+                option:SetPendingValue(value)
+            else
+                option:SetValue(value)
+            end
+        end
+    end
+
+    local function applyEntry(entry)
+        local entryType = entry.type
+        if entryType == "Toggle" then
+            local toggle = Library.Toggles[entry.idx]
+            if not toggle then
+                return false
+            end
+            local value = entry.value == true
+            if toggle.Value ~= value then
+                toggle:SetValue(value)
+            end
+            return true
+        end
+
+        local option = Library.Options[entry.idx]
+        if not option then
+            return false
+        end
+
+        if entryType == "Slider" then
+            local value = tonumber(entry.value)
+            if value ~= nil and option.Value ~= value then
+                option:SetValue(value)
+            end
+            return true
+        elseif entryType == "Input" then
+            if type(entry.text) == "string" and option.Value ~= entry.text then
+                option:SetValue(entry.text)
+            end
+            return true
+        elseif entryType == "Keybind" then
+            local modifiers = type(entry.modifiers) == "table" and entry.modifiers or {}
+            option:SetValue({ entry.key or "None", entry.mode, modifiers })
+            return true
+        elseif entryType == "Dropdown" then
+            if entry.multi then
+                local selected = entry.selected
+                if type(selected) ~= "table" then
+                    selected = {}
+                    for key, active in entry.value or {} do
+                        if active then
+                            selected[#selected + 1] = key
+                        end
+                    end
+                    if type(entry.entries) == "table" then
+                        for _, item in entry.entries do
+                            if type(item) == "table" and item.value ~= nil then
+                                selected[#selected + 1] = item.value
+                            end
+                        end
+                    end
+                end
+
+                local selection = {}
+                for _, raw in selected do
+                    if option.SpecialType == "Player" then
+                        local player = Players:FindFirstChild(tostring(raw))
+                        if player and player:IsA("Player") then
+                            selection[player] = true
+                        end
+                    else
+                        local resolved = resolveDropdownValue(option.Values, raw)
+                        if resolved ~= nil then
+                            selection[resolved] = true
+                        end
+                    end
+                end
+                setDropdownValue(option, selection)
+            else
+                local value = entry.value
+                if option.SpecialType == "Player" then
+                    if typeof(value) == "string" and value ~= "" then
+                        local player = Players:FindFirstChild(value)
+                        if not (player and player:IsA("Player")) then
+                            return true
+                        end
+                        value = player
+                    elseif not (typeof(value) == "Instance" and value:IsA("Player")) then
+                        return true
+                    end
+                else
+                    value = resolveDropdownValue(option.Values, value, entry.label)
+                end
+                setDropdownValue(option, value)
+            end
+            return true
+        end
+
+        return true
+    end
+
+    local function clearPending()
+        state.generation += 1
+        table.clear(state.pending)
+        state.pendingWorker = nil
+    end
+
+    local function applySuppressed(entry)
+        state.suppress += 1
+        local ok, result = xpcall(applyEntry, debug.traceback, entry)
+        state.suppress -= 1
+        if not ok then
+            warn(
+                "[Midgard] Failed to apply autosave entry " .. tostring(entry and entry.idx) .. ": " .. tostring(result)
+            )
+            return true
+        end
+        return result
+    end
+
+    local function startPendingWorker()
+        if state.pendingWorker then
+            return
+        end
+
+        local workerGeneration = state.generation
+        state.pendingWorker = task.spawn(function()
+            for _ = 1, 60 do
+                task.wait(0.25)
+                if workerGeneration ~= state.generation or Library.Unloaded then
+                    return
+                end
+                for idx, entry in state.pending do
+                    if applySuppressed(entry) then
+                        state.pending[idx] = nil
+                    end
+                end
+                if next(state.pending) == nil then
+                    break
+                end
+            end
+            if workerGeneration == state.generation then
+                table.clear(state.pending)
+                state.pendingWorker = nil
+            end
+        end)
+    end
+
+    local function queuePending(entry)
+        if type(entry.idx) ~= "string" or entry.idx == "" then
+            return
+        end
+        state.pending[entry.idx] = entry
+        startPendingWorker()
+    end
+
+    local function applyEntries(entries)
+        clearPending()
+        for _, entry in entries do
+            if applySuppressed(entry) == false then
+                queuePending(entry)
+            end
+        end
+    end
+
+    local function cancelTimer(clearDirty)
+        local timer = state.timer
+        if typeof(timer) == "thread" and timer ~= coroutine.running() and coroutine.status(timer) ~= "dead" then
+            pcall(task.cancel, timer)
+        end
+        state.timer = nil
+        if clearDirty ~= false then
+            state.dirty = false
+        end
+    end
+
+    local function saveNow()
+        local path = getSavePath(true)
+
+        local encodeOk, encoded, encodeErr = File.EncodeJson(serializeState())
+        if not encodeOk then
+            return false, "failed to encode data: " .. tostring(encodeErr)
+        end
+
+        if state.lastJson == encoded and File.IsFile(path) then
+            return true
+        end
+
+        local writeOk, writeErr = File.WriteJsonVerified(path, encoded)
+        if not writeOk then
+            return false, writeErr
+        end
+
+        state.lastJson = encoded
+        return true
+    end
+
+    local function flush()
+        state.timer = nil
+        if not state.dirty then
+            return false
+        end
+        state.dirty = false
+        local ok, err = saveNow()
+        if not ok then
+            state.dirty = true
+        end
+        return ok, err
+    end
+
+    local function schedule()
+        cancelTimer(false)
+        state.timer = task.delay(tonumber(AutoSaveConfig.Debounce) or 1, function()
+            local ok, err = flush()
+            if ok == false and err ~= nil then
+                warn("[Midgard] Autosave failed: " .. tostring(err))
+            end
+        end)
+    end
+
+    local function markDirty()
+        if state.suppress > 0 or state.destroyed then
+            return
+        end
+        state.dirty = true
+        schedule()
+    end
+
+    local function deleteSavedData()
+        cancelTimer()
+        local path = getSavePath(false)
+        File.DeleteFile(path)
+        File.DeleteFile(path .. ".bak")
+        state.lastJson = nil
+    end
+
+    local function resetDefaults()
+        for _, toggle in Library.Toggles do
+            if toggle.Default ~= nil then
+                toggle:SetValue(toggle.Default)
+            end
+        end
+
+        for _, option in Library.Options do
+            local defaultValue = option.Default
+            if defaultValue ~= nil then
+                if option.Type == "Dropdown" then
+                    if type(defaultValue) == "table" and not option.Multi then
+                        local firstIndex = defaultValue[1]
+                        if firstIndex and option.Values and option.Values[firstIndex] then
+                            option:SetValue(option.Values[firstIndex])
+                        else
+                            option:SetValue(nil)
+                        end
+                    elseif type(defaultValue) == "table" and option.Multi then
+                        local mapped = {}
+                        for _, entryValue in defaultValue do
+                            if type(entryValue) == "number" and option.Values and option.Values[entryValue] then
+                                mapped[option.Values[entryValue]] = true
+                            elseif type(entryValue) == "string" then
+                                mapped[entryValue] = true
+                            end
+                        end
+                        option:SetValue(mapped)
+                    else
+                        option:SetValue(defaultValue)
+                    end
+                elseif option.Type == "Keybind" then
+                    option:SetValue({ defaultValue, option.Mode, option.DefaultModifiers })
+                else
+                    option:SetValue(defaultValue)
+                end
+            end
+        end
+    end
+
+    function Library:ConfigureAutoSave(Config)
+        if type(Config) ~= "table" then
+            return
+        end
+        if type(Config.Folder) == "string" and Config.Folder ~= "" then
+            AutoSaveConfig.Folder = Config.Folder
+        end
+        if type(Config.SubFolder) == "string" then
+            AutoSaveConfig.SubFolder = Config.SubFolder
+        end
+        if type(Config.Debounce) == "number" and Config.Debounce >= 0 then
+            AutoSaveConfig.Debounce = Config.Debounce
+        end
+        state.foldersReady = false
+    end
+
+    function Library:LoadAutoSave()
+        local path = getSavePath(true)
+        state.lastJson = nil
+
+        if not File.IsFile(path) and not File.IsFile(path .. ".bak") then
+            return true
+        end
+
+        local readOk, decoded, recoveredFromBackup, readErr = File.ReadJsonWithBackup(path)
+        if not readOk then
+            warn("[Midgard] Failed to Load Autosave: " .. tostring(readErr or "invalid file"))
+            File.DeleteFile(path)
+            File.DeleteFile(path .. ".bak")
+            return false, readErr or "invalid file"
+        end
+
+        local entries, normalizeErr = normalizeDecoded(decoded)
+        if not entries then
+            warn("[Midgard] Failed to Load Autosave: " .. tostring(normalizeErr or "decode error"))
+            return false, normalizeErr or "decode error"
+        end
+
+        if recoveredFromBackup then
+            state.lastJson = nil
+        end
+
+        applyEntries(entries)
+        return true
+    end
+
+    local destroyAutoSave
+
+    function Library:StartAutoSave()
+        if state.initialized or state.destroyed then
+            return false
+        end
+        state.initialized = true
+
+        if Library.OnObjectChanged and Library.OnObjectChanged.Event then
+            state.connection = Library.OnObjectChanged.Event:Connect(function()
+                markDirty()
+            end)
+        end
+
+        Library:OnUnload(function()
+            destroyAutoSave()
+        end)
+
+        local ok, err = self:LoadAutoSave()
+        if not ok then
+            warn("[Midgard] Autosave load failed: " .. tostring(err))
+        end
+        return true
+    end
+
+    function Library:ResetSettings()
+        if state.destroyed then
+            return
+        end
+        clearPending()
+        cancelTimer()
+
+        state.suppress += 1
+        resetDefaults()
+        state.suppress -= 1
+
+        deleteSavedData()
+    end
+
+    function destroyAutoSave()
+        if state.destroyed then
+            return
+        end
+        state.destroyed = true
+
+        if state.dirty then
+            local ok, err = flush()
+            if ok == false and err ~= nil then
+                warn("[Midgard] Autosave flush during destroy failed: " .. tostring(err))
+            end
+        end
+
+        clearPending()
+        cancelTimer()
+        if state.connection then
+            state.connection:Disconnect()
+            state.connection = nil
+        end
+        state.lastJson = nil
+        state.foldersReady = false
+        state.initialized = false
     end
 end
 
@@ -2328,7 +2782,11 @@ function Library:CloseTransientElements()
             return
         end
 
-        if (Option.Type == "Dropdown" or Option.Type == "Keybind") and Option.Menu and type(Option.Menu.Close) == "function" then
+        if
+            (Option.Type == "Dropdown" or Option.Type == "Keybind")
+            and Option.Menu
+            and type(Option.Menu.Close) == "function"
+        then
             Option.Menu:Close()
         end
     end)
@@ -2746,14 +3204,7 @@ end
 
 -- Context menu
 local CurrentMenu
-function Library:AddContextMenu(
-    Holder,
-    Size,
-    Offset,
-    List,
-    ActiveCallback,
-    IgnoreCornerRadius
-)
+function Library:AddContextMenu(Holder, Size, Offset, List, ActiveCallback, IgnoreCornerRadius)
     local Menu
     if List then
         Menu = New("ScrollingFrame", {
@@ -2779,8 +3230,6 @@ function Library:AddContextMenu(
             Parent = Holder,
         })
     end
-
-
 
     Library:AddOutline(Menu)
 
@@ -2892,7 +3341,12 @@ function Library:AddContextMenu(
             )
             menuTween = tween
             tween.Completed:Once(function(state)
-                if state == Enum.PlaybackState.Completed and menuToken == token and not Table.Active and not Table.Destroyed then
+                if
+                    state == Enum.PlaybackState.Completed
+                    and menuToken == token
+                    and not Table.Active
+                    and not Table.Destroyed
+                then
                     Menu.Visible = false
                 end
             end)
@@ -3030,15 +3484,6 @@ function Library:Unload()
         end)
     end
 
-    if StatusInternal.RefreshThread then
-        pcall(task.cancel, StatusInternal.RefreshThread)
-        StatusInternal.RefreshThread = nil
-    end
-    if StatusInternal.ClockThread then
-        pcall(task.cancel, StatusInternal.ClockThread)
-        StatusInternal.ClockThread = nil
-    end
-
     table.clear(Library.Tabs)
     Library:ClearRegistries()
     table.clear(Library.UnloadSignals)
@@ -3046,25 +3491,10 @@ function Library:Unload()
     table.clear(Library.ContextMenus)
     table.clear(Library.Notifications)
     table.clear(Library.Dialogues)
-    table.clear(Library.StatusPanels)
-    table.clear(Library.ActiveFeatures)
     table.clear(Library.Windows)
     table.clear(Library.Throttles)
     FeatureUtil.ThrottleCount = 0
     table.clear(Library.DebugScopes)
-
-    if Library.StatusState then
-        Library.StatusState.Task = "Idle"
-        Library.StatusState.State = "Idle"
-        Library.StatusState.Detail = "Waiting for activity..."
-        Library.StatusState.Target = nil
-        Library.StatusState.Progress = nil
-        Library.StatusState.ProgressText = nil
-        Library.StatusState.StartedAt = nil
-        table.clear(Library.StatusState.Metrics)
-        table.clear(Library.StatusState.MetricOrder)
-        table.clear(Library.StatusState.Logs)
-    end
 
     -- Clear globals
     local env = resolveGenv()
@@ -3184,8 +3614,7 @@ function KeyUtil.IsInputDown(Input)
     end
 
     if KeyUtil.SpecialKeysInput[Input.UserInputType] ~= nil then
-        return UserInputService:IsMouseButtonPressed(Input.UserInputType)
-            and not UserInputService:GetFocusedTextBox()
+        return UserInputService:IsMouseButtonPressed(Input.UserInputType) and not UserInputService:GetFocusedTextBox()
     elseif Input.UserInputType == Enum.UserInputType.Keyboard then
         return UserInputService:IsKeyDown(Input.KeyCode) and not UserInputService:GetFocusedTextBox()
     else
@@ -3221,7 +3650,6 @@ function KeyUtil.VerifyModifiers(CurrentModifiers)
     return ValidModifiers
 end
 
-
 -- [Component Mixins: BaseAddons]
 local BaseAddons = {}
 do
@@ -3232,6 +3660,18 @@ do
 
         local ParentObj = self
         local ToggleLabel = ParentObj.TextLabel
+
+        local UnboundDisplay = "—"
+
+        local function formatDisplayValue(value, modifiers)
+            if value == nil or value == "None" then
+                return UnboundDisplay
+            end
+            if modifiers and next(modifiers) ~= nil then
+                return table.concat(modifiers, " + ") .. " + " .. value
+            end
+            return value
+        end
 
         local Keybind = {
             Text = Info.Text,
@@ -3278,6 +3718,7 @@ do
         local Picking = false
 
         Keybind.Modifiers = KeyUtil.VerifyModifiers(Keybind.Modifiers)
+        Keybind.DisplayValue = formatDisplayValue(Keybind.Value, Keybind.Modifiers)
 
         local Picker = New("TextButton", {
             BackgroundColor3 = "MainColor",
@@ -3292,13 +3733,24 @@ do
 
         AddCorner(Picker, Library.CornerRadius / 2)
 
+        local PickerIcon = New("ImageLabel", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(12, 12),
+            Image = "rbxassetid://96374194428433",
+            ImageColor3 = "FontColor",
+            ScaleType = Enum.ScaleType.Fit,
+            Visible = false,
+            Parent = Picker,
+        })
+
         local KeybindsToggle = { Normal = Keybind.Mode ~= "Toggle" }
         do
             local Holder = New("TextButton", {
                 BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 0, 16),
                 Text = "",
-                Visible = (not Info.NoUI) and (not Library.IsMobile),
+                Visible = (not Info.NoUI) and not Library.IsMobile,
                 Parent = Library.KeybindContainer,
             })
 
@@ -3425,13 +3877,17 @@ do
                 return
             end
 
-            local X, Y = Library:GetTextBounds(
-                PickerText or Keybind.DisplayValue,
-                Picker.FontFace,
-                Picker.TextSize,
-                ToggleLabel.AbsoluteSize.X
-            )
-            Picker.Text = PickerText or Keybind.DisplayValue
+            if PickerText == nil and (Keybind.Value == "None" or Keybind.Value == nil) then
+                Picker.Text = ""
+                PickerIcon.Visible = true
+                Picker.Size = UDim2.fromOffset(18, 18)
+                return
+            end
+
+            local Text = PickerText or Keybind.DisplayValue
+            local X, Y = Library:GetTextBounds(Text, Picker.FontFace, Picker.TextSize, ToggleLabel.AbsoluteSize.X)
+            PickerIcon.Visible = false
+            Picker.Text = Text
             Picker.Size = UDim2.fromOffset((X + 9), (Y + 4))
         end
 
@@ -3487,7 +3943,8 @@ do
                     return UserInputService:IsMouseButtonPressed(KeyUtil.SpecialKeys[Key])
                         and not UserInputService:GetFocusedTextBox()
                 else
-                    return UserInputService:IsKeyDown((Enum.KeyCode :: any)[Key]) and not UserInputService:GetFocusedTextBox()
+                    return UserInputService:IsKeyDown((Enum.KeyCode :: any)[Key])
+                        and not UserInputService:GetFocusedTextBox()
                 end
             else
                 return Keybind.Toggled
@@ -3554,9 +4011,7 @@ do
 
             Keybind.Modifiers =
                 KeyUtil.VerifyModifiers(if typeof(Modifiers) == "table" then Modifiers else Keybind.Modifiers)
-            Keybind.DisplayValue = if next(Keybind.Modifiers) ~= nil
-                then (table.concat(Keybind.Modifiers, " + ") .. " + " .. Keybind.Value)
-                else Keybind.Value
+            Keybind.DisplayValue = formatDisplayValue(Keybind.Value, Keybind.Modifiers)
 
             if ModeButtons[Mode] then
                 ModeButtons[Mode]:Select()
@@ -3582,6 +4037,7 @@ do
 
             Picking = true
 
+            PickerIcon.Visible = false
             Picker.Text = "..."
             Picker.Size = UDim2.fromOffset(29, 18)
 
@@ -3589,7 +4045,8 @@ do
             local Input
             local ActiveModifiers = {}
 
-            local GetInput = nil; GetInput = function()
+            local GetInput = nil
+            GetInput = function()
                 Input = UserInputService.InputBegan:Wait()
                 if UserInputService:GetFocusedTextBox() ~= nil then
                     return true
@@ -3613,7 +4070,11 @@ do
 
                 if KeyName then
                     if IsMod then
-                        if Keybind.WhitelistedModifiers and #Keybind.WhitelistedModifiers > 0 and not table.find(Keybind.WhitelistedModifiers, KeyName) then
+                        if
+                            Keybind.WhitelistedModifiers
+                            and #Keybind.WhitelistedModifiers > 0
+                            and not table.find(Keybind.WhitelistedModifiers, KeyName)
+                        then
                             return GetInput()
                         end
 
@@ -3621,7 +4082,11 @@ do
                             return GetInput()
                         end
                     else
-                        if Keybind.Whitelisted and #Keybind.Whitelisted > 0 and not table.find(Keybind.Whitelisted, KeyName) then
+                        if
+                            Keybind.Whitelisted
+                            and #Keybind.Whitelisted > 0
+                            and not table.find(Keybind.Whitelisted, KeyName)
+                        then
                             return GetInput()
                         end
 
@@ -3993,7 +4458,8 @@ do
             Text = Label.Text,
             TextSize = Data.Size,
             TextWrapped = Label.DoesWrap,
-            TextXAlignment = (Data.Center or Groupbox.IsKeyTab) and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left,
+            TextXAlignment = (Data.Center or Groupbox.IsKeyTab) and Enum.TextXAlignment.Center
+                or Enum.TextXAlignment.Left,
             Parent = Container,
         })
 
@@ -4062,395 +4528,6 @@ do
         end
 
         return Label
-    end
-
-    function Funcs:AddStatusPanel(Idx, Info)
-        if typeof(Idx) == "table" then
-            Info = Idx
-            Idx = nil
-        end
-        Info = Library:Validate(Info or {}, Templates.StatusPanel)
-
-        local Groupbox = self
-        local Container = Groupbox.Container
-        local maxLogs = math.max(tonumber(Info.MaxLogs) or 5, 1)
-        if maxLogs > (tonumber(Library.StatusState.MaxLogs) or 6) then
-            Library.StatusState.MaxLogs = maxLogs
-        end
-
-        local StatusPanel = {
-            Visible = Info.Visible ~= false,
-            ShowMetrics = Info.ShowMetrics ~= false,
-            ShowLogs = Info.ShowLogs ~= false,
-            MaxLogs = maxLogs,
-            Idx = Idx,
-            Type = "StatusPanel",
-        }
-
-        local Holder = New("Frame", {
-            BackgroundTransparency = 1,
-            AutomaticSize = Enum.AutomaticSize.Y,
-            Size = UDim2.new(1, 0, 0, 0),
-            Visible = StatusPanel.Visible,
-            Parent = Container,
-        })
-        New("UIListLayout", {
-            Padding = UDim.new(0, 6),
-            Parent = Holder,
-        })
-
-        -- Minimal status card (action only, no title/subtitle)
-        local StatusCard = New("Frame", {
-            BackgroundColor3 = "MainColor",
-            AutomaticSize = Enum.AutomaticSize.Y,
-            Size = UDim2.new(1, 0, 0, 0),
-            Parent = Holder,
-        })
-        AddCorner(StatusCard, Library.CornerRadius / 2)
-        Library:AddOutline(StatusCard)
-        local CardPadding = New("UIPadding", {
-            PaddingBottom = UDim.new(0, 0),
-            PaddingLeft = UDim.new(0, 9),
-            PaddingRight = UDim.new(0, 9),
-            PaddingTop = UDim.new(0, 0),
-            Parent = StatusCard,
-        })
-        New("UIListLayout", {
-            Padding = UDim.new(0, 5),
-            Parent = StatusCard,
-        })
-
-        local IdleHolder = New("Frame", {
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 21),
-            Visible = true,
-            Parent = StatusCard,
-        })
-        New("ImageLabel", {
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            BackgroundTransparency = 1,
-            Image = Info.IdleAsset or "rbxassetid://96374194428433",
-            ImageColor3 = "FontColor",
-            ImageTransparency = 0.35,
-            Position = UDim2.fromScale(0.5, 0.5),
-            ScaleType = Enum.ScaleType.Fit,
-            Size = UDim2.fromOffset(16, 16),
-            Parent = IdleHolder,
-        })
-
-        local ActionRow = New("Frame", {
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 16),
-            Visible = false,
-            Parent = StatusCard,
-        })
-
-        local DetailLabel = New("TextLabel", {
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 0),
-            Text = "",
-            TextSize = 13,
-            TextTransparency = 0.15,
-            TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            Parent = ActionRow,
-        })
-        local TimerLabel = New("TextLabel", {
-            AnchorPoint = Vector2.new(1, 0),
-            BackgroundTransparency = 1,
-            Position = UDim2.fromScale(1, 0),
-            Size = UDim2.new(0, 52, 0, 16),
-            Text = "",
-            TextSize = 12,
-            TextTransparency = 0.45,
-            TextXAlignment = Enum.TextXAlignment.Right,
-            Visible = false,
-            Parent = ActionRow,
-        })
-
-        local TargetLabel = New("TextLabel", {
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 0),
-            Text = "",
-            TextSize = 12,
-            TextTransparency = 0.35,
-            TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            Visible = false,
-            Parent = StatusCard,
-        })
-
-        local ProgressHolder = New("Frame", {
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 0),
-            Visible = false,
-            Parent = StatusCard,
-        })
-        New("UIListLayout", {
-            Padding = UDim.new(0, 3),
-            Parent = ProgressHolder,
-        })
-        local ProgressTextLabel = New("TextLabel", {
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 14),
-            Text = "",
-            TextSize = 12,
-            TextTransparency = 0.3,
-            TextXAlignment = Enum.TextXAlignment.Right,
-            Visible = false,
-            Parent = ProgressHolder,
-        })
-        local ProgressBar = New("Frame", {
-            BackgroundColor3 = "BackgroundColor",
-            ClipsDescendants = true,
-            Size = UDim2.new(1, 0, 0, 5),
-            Parent = ProgressHolder,
-        })
-        New("UICorner", {
-            CornerRadius = UDim.new(1, 0),
-            Parent = ProgressBar,
-        })
-        local ProgressFill = New("Frame", {
-            BackgroundColor3 = "TabIndicatorColor",
-            Size = UDim2.fromScale(0, 1),
-            Parent = ProgressBar,
-        })
-        New("UICorner", {
-            CornerRadius = UDim.new(1, 0),
-            Parent = ProgressFill,
-        })
-
-        -- Metrics section (hidden when empty)
-        local MetricsSection = New("Frame", {
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 0),
-            Visible = false,
-            Parent = StatusCard,
-        })
-        New("UIListLayout", {
-            Padding = UDim.new(0, 5),
-            Parent = MetricsSection,
-        })
-        New("Frame", {
-            BackgroundColor3 = "OutlineColor",
-            BackgroundTransparency = 0.35,
-            BorderSizePixel = 0,
-            Size = UDim2.new(1, 0, 0, 1),
-            Parent = MetricsSection,
-        })
-        local MetricsLabel = New("TextLabel", {
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 0),
-            Text = "",
-            TextSize = 12,
-            TextTransparency = 0.15,
-            TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            Parent = MetricsSection,
-        })
-
-        -- Activity log section (no subtitle, hidden when empty)
-        local LogsSection
-        local LogLabel
-        if StatusPanel.ShowLogs then
-            LogsSection = New("Frame", {
-                AutomaticSize = Enum.AutomaticSize.Y,
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 0),
-                Visible = false,
-                Parent = StatusCard,
-            })
-            New("UIListLayout", {
-                Padding = UDim.new(0, 5),
-                Parent = LogsSection,
-            })
-            New("Frame", {
-                BackgroundColor3 = "OutlineColor",
-                BackgroundTransparency = 0.35,
-                BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 1),
-                Parent = LogsSection,
-            })
-            LogLabel = New("TextLabel", {
-                AutomaticSize = Enum.AutomaticSize.Y,
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 0),
-                Text = "",
-                TextSize = 12,
-                TextTransparency = 0.2,
-                TextWrapped = true,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                Parent = LogsSection,
-            })
-        end
-
-        local cached = {
-            Idle = nil,
-            Timer = nil,
-            Detail = nil,
-            Target = nil,
-            Progress = nil,
-            ProgressText = nil,
-            Metrics = nil,
-            Logs = nil,
-        }
-
-        function StatusPanel:Refresh()
-            if Library.Unloaded then
-                return
-            end
-
-            local state = Library.StatusState
-            local stateName = tostring(state.State or "Idle")
-
-            local timerText = state.StartedAt and StatusInternal.FormatElapsed(os.clock() - state.StartedAt) or ""
-            if cached.Timer ~= timerText then
-                cached.Timer = timerText
-                TimerLabel.Text = timerText
-                TimerLabel.Visible = timerText ~= ""
-                DetailLabel.Size = timerText ~= "" and UDim2.new(1, -56, 0, 0) or UDim2.new(1, 0, 0, 0)
-            end
-
-            local hasCustomDetail = type(state.Detail) == "string"
-                and state.Detail ~= ""
-                and state.Detail ~= "Waiting for activity..."
-            local hasCustomTask = type(state.Task) == "string"
-                and state.Task ~= ""
-                and state.Task ~= "Idle"
-            local actionText = hasCustomDetail and state.Detail
-                or (hasCustomTask and state.Task or "")
-            local detailText = StatusInternal.EscapeRichText(actionText)
-            if cached.Detail ~= detailText then
-                cached.Detail = detailText
-                DetailLabel.Text = detailText
-            end
-
-            local targetText = (type(state.Target) == "string" and state.Target ~= "")
-                and ("<b>Target:</b> " .. StatusInternal.EscapeRichText(state.Target))
-                or ""
-            if cached.Target ~= targetText then
-                cached.Target = targetText
-                TargetLabel.Text = targetText
-                TargetLabel.Visible = targetText ~= ""
-            end
-
-            if type(state.Progress) == "number" then
-                local p = math.clamp(state.Progress, 0, 1)
-                if cached.Progress ~= p then
-                    cached.Progress = p
-                    ProgressFill.Size = UDim2.fromScale(p, 1)
-                end
-                local pText = state.ProgressText and StatusInternal.EscapeRichText(state.ProgressText)
-                    or string.format("%d%%", math.floor(p * 100 + 0.5))
-                if cached.ProgressText ~= pText then
-                    cached.ProgressText = pText
-                    ProgressTextLabel.Text = pText
-                    ProgressTextLabel.Visible = true
-                end
-                ProgressHolder.Visible = true
-            elseif cached.Progress ~= nil then
-                cached.Progress = nil
-                cached.ProgressText = nil
-                ProgressHolder.Visible = false
-            end
-
-            local hasMetrics = false
-            if StatusPanel.ShowMetrics then
-                local metricLines = {}
-                for _, key in state.MetricOrder do
-                    local val = state.Metrics[key]
-                    if val ~= nil then
-                        table.insert(metricLines, string.format(
-                            "<b>%s:</b> %s",
-                            StatusInternal.EscapeRichText(key),
-                            StatusInternal.EscapeRichText(tostring(val))
-                        ))
-                    end
-                end
-                local metricsText = table.concat(metricLines, "\n")
-                hasMetrics = metricsText ~= ""
-                if cached.Metrics ~= metricsText then
-                    cached.Metrics = metricsText
-                    MetricsLabel.Text = metricsText
-                    MetricsSection.Visible = hasMetrics
-                end
-            end
-
-            local hasLogs = false
-            if StatusPanel.ShowLogs and LogLabel and LogsSection then
-                local logLines = {}
-                local totalLogs = #state.Logs
-                local startIdx = math.max(1, totalLogs - StatusPanel.MaxLogs + 1)
-                for i = totalLogs, startIdx, -1 do
-                    local entry = state.Logs[i]
-                    local lvlColor = StatusInternal.LogLevelColors[entry.Level] or StatusInternal.LogLevelColors.info
-                    table.insert(logLines, string.format(
-                        "<font color='#808080'>[%s]</font> <font color='%s'>%s</font>",
-                        StatusInternal.EscapeRichText(entry.Time),
-                        lvlColor,
-                        StatusInternal.EscapeRichText(entry.Text)
-                    ))
-                end
-                local logsText = table.concat(logLines, "\n")
-                hasLogs = logsText ~= ""
-                if cached.Logs ~= logsText then
-                    cached.Logs = logsText
-                    LogLabel.Text = logsText
-                    LogsSection.Visible = hasLogs
-                end
-            end
-
-            local isIdle = stateName == "Idle"
-                and actionText == ""
-                and targetText == ""
-                and type(state.Progress) ~= "number"
-                and timerText == ""
-                and not hasMetrics
-                and not hasLogs
-            if cached.Idle ~= isIdle then
-                cached.Idle = isIdle
-                IdleHolder.Visible = isIdle
-                local verticalPadding = isIdle and 0 or 6
-                CardPadding.PaddingTop = UDim.new(0, verticalPadding)
-                CardPadding.PaddingBottom = UDim.new(0, verticalPadding)
-            end
-            ActionRow.Visible = (not isIdle) and (actionText ~= "" or timerText ~= "" or stateName ~= "Idle")
-        end
-
-        function StatusPanel:SetVisible(Visible: boolean)
-            StatusPanel.Visible = Visible
-            Library:RefreshElementLayout(Groupbox, Holder, StatusPanel.Visible)
-        end
-
-        local lastHeight = -1
-        Holder:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-            local h = math.floor(Holder.AbsoluteSize.Y)
-            if h ~= lastHeight then
-                lastHeight = h
-                Groupbox:Resize()
-            end
-        end)
-
-        StatusPanel.Holder = Holder
-        StatusPanel._DestroyExtra = function()
-            Library:RemoveArrayItem(Library.StatusPanels, StatusPanel)
-        end
-
-        table.insert(Library.StatusPanels, StatusPanel)
-        table.insert(Groupbox.Elements, StatusPanel)
-        Library:BindComponentLifecycle(StatusPanel, Groupbox, nil, nil)
-
-        StatusPanel:Refresh()
-        StatusInternal.EnsureClock()
-        Groupbox:Resize()
-
-        return StatusPanel
     end
 
     function Funcs:AddButton(...)
@@ -4570,7 +4647,9 @@ do
 
                     Button.Base.Text = "Confirm?"
                     Button.Base.TextColor3 = Color3.fromRGB(0, 255, 0)
-                    Library.Registry[Button.Base].TextColor3 = function() return Color3.fromRGB(0, 255, 0) end
+                    Library.Registry[Button.Base].TextColor3 = function()
+                        return Color3.fromRGB(0, 255, 0)
+                    end
 
                     local Clicked = Helpers.WaitForEvent(Button.Base.MouseButton1Click, 1.5)
 
@@ -4604,8 +4683,7 @@ do
                 Target.Base.TextTransparency = Target.Disabled and 0.8 or 0.4
                 Target.Stroke.Transparency = Target.Disabled and 0.5 or 0
 
-                Library.Registry[Target.Base].BackgroundColor3 = Target.Disabled and "BackgroundColor"
-                    or "MainColor"
+                Library.Registry[Target.Base].BackgroundColor3 = Target.Disabled and "BackgroundColor" or "MainColor"
             end
 
             function Target:SetDisabled(Disabled: boolean)
@@ -4857,8 +4935,8 @@ do
                     Position = UDim2.fromScale(Offset, 0),
                 }):Play()
 
-                Ball.BackgroundColor3 = Library.Scheme.FontColor
-                Library.Registry[Ball].BackgroundColor3 = "FontColor"
+                Ball.BackgroundColor3 = Toggle.Value and Library.Scheme.MainColor or Library.Scheme.FontColor
+                Library.Registry[Ball].BackgroundColor3 = Toggle.Value and "MainColor" or "FontColor"
             end
         end
 
@@ -5111,7 +5189,10 @@ do
                 end
             end
 
-            if typeof(Input.VerifyValue) == "function" and (Text ~= Input.EmptyReset and Input.VerifyValue(Text) ~= true) then
+            if
+                typeof(Input.VerifyValue) == "function"
+                and (Text ~= Input.EmptyReset and Input.VerifyValue(Text) ~= true)
+            then
                 Text = Input.EmptyReset
             end
 
@@ -5177,8 +5258,10 @@ do
             end)
         else
             Box:GetPropertyChangedSignal("Text"):Connect(function()
-                if Box.Text == Input.Value then return end
-                
+                if Box.Text == Input.Value then
+                    return
+                end
+
                 Input:SetValue(Box.Text)
             end)
             Box.FocusLost:Connect(function()
@@ -5195,11 +5278,14 @@ do
         table.insert(Groupbox.Elements, Input)
         Library:BindComponentLifecycle(Input, Groupbox, Options, Idx)
 
-        if typeof(Input.VerifyValue) == "function" and (Input.Default ~= Input.EmptyReset and Input.VerifyValue(Input.Default) ~= true) then
+        if
+            typeof(Input.VerifyValue) == "function"
+            and (Input.Default ~= Input.EmptyReset and Input.VerifyValue(Input.Default) ~= true)
+        then
             Input:SetValue(Input.EmptyReset)
             Input.Default = Input.EmptyReset
         end
-        
+
         Options[Idx] = Input
 
         return Input
@@ -5312,8 +5398,7 @@ do
                 DisplayLabel.Text = tostring(CustomDisplayText)
             else
                 local DisplayValue = Helpers.FormatSliderDisplayValue(Slider.Value)
-                DisplayLabel.Text =
-                    string.format("%s %s%s%s", Slider.Text, Slider.Prefix, DisplayValue, Slider.Suffix)
+                DisplayLabel.Text = string.format("%s %s%s%s", Slider.Text, Slider.Prefix, DisplayValue, Slider.Suffix)
             end
 
             local X = (Slider.Max > Slider.Min) and (Slider.Value - Slider.Min) / (Slider.Max - Slider.Min) or 0
@@ -5498,6 +5583,7 @@ do
         local PopupDialog
         local PopupSearch
         local BuildPopupList
+        local PopupListDirty = true
 
         local hasInitialLabel = type(Dropdown.Text) == "string" and Dropdown.Text ~= ""
 
@@ -6008,8 +6094,9 @@ do
                     Title = "",
                     Description = "",
                     Width = 320,
-                    BackdropTransparency = 0.65,
+                    BackdropTransparency = 0.35,
                     BlurBackground = true,
+                    InstantTransition = true,
                     StartHidden = true,
                     AutoDismiss = false,
                 })
@@ -6055,7 +6142,7 @@ do
                     end,
                 })
                 ClearButton:AddButton({
-                    Text = "Confirm",
+                    Text = "Close",
                     Func = function()
                         PopupDialog:Dismiss()
                     end,
@@ -6064,6 +6151,7 @@ do
 
                 BuildPopupList = function()
                     if not PopupDialog or PopupDialog.Destroyed or not PopupDialog.Visible then
+                        PopupListDirty = true
                         return
                     end
                     for _, Child in PopupList:GetChildren() do
@@ -6106,14 +6194,18 @@ do
                             end
                         end)
                     end
+                    PopupListDirty = false
                 end
                 PopupSearch:GetPropertyChangedSignal("Text"):Connect(BuildPopupList)
                 PopupDialog:Resize()
             end
 
             PopupDialog:Show()
-            PopupSearch.Text = ""
-            BuildPopupList()
+            if PopupSearch.Text ~= "" then
+                PopupSearch.Text = ""
+            elseif PopupListDirty then
+                BuildPopupList()
+            end
         end
 
         Display.MouseButton1Click:Connect(function()
@@ -6202,7 +6294,6 @@ do
 
         return Dropdown
     end
-
 
     function Funcs:AddViewport(Idx, Info)
         Info = Library:Validate(Info, Templates.Viewport)
@@ -6371,28 +6462,32 @@ do
             end
         end)
 
-        Library:ConnectSignalGroup(viewportGroup, UserInputService.TouchPinch, function(touchPositions, scale, velocity, state)
-            if Library.Unloaded then
-                return
-            end
+        Library:ConnectSignalGroup(
+            viewportGroup,
+            UserInputService.TouchPinch,
+            function(touchPositions, scale, velocity, state)
+                if Library.Unloaded then
+                    return
+                end
 
-            if not Viewport.Interactive or not Library:MouseIsOverFrame(ViewportFrame, touchPositions[1]) then
-                return
-            end
+                if not Viewport.Interactive or not Library:MouseIsOverFrame(ViewportFrame, touchPositions[1]) then
+                    return
+                end
 
-            if state == Enum.UserInputState.Begin then
-                Pinching = true
-                Dragging = false
-                LastPinchDist = (touchPositions[1] - touchPositions[2]).Magnitude
-            elseif state == Enum.UserInputState.Change then
-                local currentDist = (touchPositions[1] - touchPositions[2]).Magnitude
-                local delta = (currentDist - LastPinchDist) * 0.1
-                LastPinchDist = currentDist
-                Viewport.Camera.CFrame += Viewport.Camera.CFrame.LookVector * delta
-            elseif state == Enum.UserInputState.End or state == Enum.UserInputState.Cancel then
-                Pinching = false
+                if state == Enum.UserInputState.Begin then
+                    Pinching = true
+                    Dragging = false
+                    LastPinchDist = (touchPositions[1] - touchPositions[2]).Magnitude
+                elseif state == Enum.UserInputState.Change then
+                    local currentDist = (touchPositions[1] - touchPositions[2]).Magnitude
+                    local delta = (currentDist - LastPinchDist) * 0.1
+                    LastPinchDist = currentDist
+                    Viewport.Camera.CFrame += Viewport.Camera.CFrame.LookVector * delta
+                elseif state == Enum.UserInputState.End or state == Enum.UserInputState.Cancel then
+                    Pinching = false
+                end
             end
-        end)
+        )
 
         local initialObject: any = Viewport.Object
         initialObject.Parent = ViewportFrame
@@ -6732,10 +6827,7 @@ do
 
         function Passthrough:SetInstance(Object: Instance)
             assert(Object, "Instance must be provided.")
-            assert(
-                typeof(Object) == "Instance" and Object:IsA("GuiBase2d"),
-                "Instance must inherit from GuiBase2d."
-            )
+            assert(typeof(Object) == "Instance" and Object:IsA("GuiBase2d"), "Instance must inherit from GuiBase2d.")
 
             if Passthrough.Instance then
                 Passthrough.Instance.Parent = nil
@@ -6997,7 +7089,11 @@ do
         local DividerLine = Holder:FindFirstChild("DividerLine")
         if not DividerLine then
             for _, Child in Holder:GetChildren() do
-                if Child:IsA("Frame") and Child.Position == UDim2.fromOffset(0, 34) and Child.Size == UDim2.new(1, 0, 0, 1) then
+                if
+                    Child:IsA("Frame")
+                    and Child.Position == UDim2.fromOffset(0, 34)
+                    and Child.Size == UDim2.new(1, 0, 0, 1)
+                then
                     DividerLine = Child
                     break
                 end
@@ -7121,9 +7217,10 @@ do
             if arrowTween then
                 arrowTween:Cancel()
             end
-            arrowTween = TweenService:Create(Arrow, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-                Rotation = self.Collapsed and 180 or 0,
-            })
+            arrowTween =
+                TweenService:Create(Arrow, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                    Rotation = self.Collapsed and 180 or 0,
+                })
             arrowTween:Play()
         end
 
@@ -7136,7 +7233,9 @@ do
             self.Collapsed = true
             Container.Visible = false
             Container.Position = UDim2.fromOffset(0, 35)
-            if DividerLine then DividerLine.Visible = false end
+            if DividerLine then
+                DividerLine.Visible = false
+            end
             Holder.ClipsDescendants = true
             Arrow.Rotation = 180
             task.defer(function()
@@ -7250,7 +7349,7 @@ function Library:Notify(...)
         Size = UDim2.fromScale(1, 0),
         Parent = Holder,
     })
-    
+
     if Data.BigIcon then
         New("UIListLayout", {
             Padding = UDim.new(0, 8),
@@ -7287,7 +7386,7 @@ function Library:Notify(...)
         Padding = UDim.new(0, 4),
         Parent = TextContainer,
     })
-    
+
     local TitleContainer
     if Data.Title then
         TitleContainer = New("Frame", {
@@ -7356,16 +7455,24 @@ function Library:Notify(...)
         local IconWidth = IconLabel and 21 or 0
 
         if Title then
-            local X, Y =
-                Library:GetTextBounds(Title.Text, Title.FontFace, Title.TextSize, (NotificationArea.AbsoluteSize.X / Library.DPIScale) - 24 - ExtraWidth - IconWidth)
+            local X, Y = Library:GetTextBounds(
+                Title.Text,
+                Title.FontFace,
+                Title.TextSize,
+                (NotificationArea.AbsoluteSize.X / Library.DPIScale) - 24 - ExtraWidth - IconWidth
+            )
             Title.Size = UDim2.fromOffset(X, Y)
             TitleX = X + IconWidth
             TitleContainer.Size = UDim2.fromOffset(TitleX, math.max(Y, IconLabel and 16 or 0))
         end
 
         if Desc then
-            local X, Y =
-                Library:GetTextBounds(Desc.Text, Desc.FontFace, Desc.TextSize, (NotificationArea.AbsoluteSize.X / Library.DPIScale) - 24 - ExtraWidth)
+            local X, Y = Library:GetTextBounds(
+                Desc.Text,
+                Desc.FontFace,
+                Desc.TextSize,
+                (NotificationArea.AbsoluteSize.X / Library.DPIScale) - 24 - ExtraWidth
+            )
             Desc.Size = UDim2.fromOffset(X, Y)
             DescX = X
         end
@@ -7652,7 +7759,18 @@ function WindowBuilders.AttachTabBuilders(Window, Refs)
         return BoxHolder
     end
 
-    local function BindTabMethodsAndEvents(Tab, Name, TabRow, TabButton, TabIndicator, TabLabel, TabIcon, TabButtonData, TabContainer, OnDestroyExtra)
+    local function BindTabMethodsAndEvents(
+        Tab,
+        Name,
+        TabRow,
+        TabButton,
+        TabIndicator,
+        TabLabel,
+        TabIcon,
+        TabButtonData,
+        TabContainer,
+        OnDestroyExtra
+    )
         function Tab:Hover(Hovering)
             if Window.ActiveTab == Tab then
                 return
@@ -8025,7 +8143,8 @@ function WindowBuilders.AttachTabBuilders(Window, Refs)
                 Library:MakeLine(GroupboxHolder, {
                     Position = UDim2.fromOffset(0, 34),
                     Size = UDim2.new(1, 0, 0, 1),
-                }).Name = "DividerLine"
+                }).Name =
+                    "DividerLine"
 
                 local BoxIcon = Library:GetCustomIcon(Info.IconName)
                 if BoxIcon then
@@ -8099,8 +8218,7 @@ function WindowBuilders.AttachTabBuilders(Window, Refs)
                 local Easing = Enum.EasingStyle.Quad
 
                 if not self.Collapsed then
-                    local contentH = type(OverrideContentH) == "number"
-                        and OverrideContentH
+                    local contentH = type(OverrideContentH) == "number" and OverrideContentH
                         or (GroupboxList.AbsoluteContentSize.Y / Library.DPIScale)
                     TargetH = math.round(contentH + 49)
                     Duration = 0.22
@@ -8234,7 +8352,7 @@ function WindowBuilders.AttachTabBuilders(Window, Refs)
 
                 BoxHolder = BoxHolder,
                 Holder = TabboxHolder,
-                Tabs = {}
+                Tabs = {},
             }
 
             function Tabbox:UpdateCorners()
@@ -8428,7 +8546,9 @@ function WindowBuilders.AttachTabBuilders(Window, Refs)
                 end
 
                 function Tab:Resize(Instant)
-                    if Tabbox.ActiveTab ~= Tab then return end
+                    if Tabbox.ActiveTab ~= Tab then
+                        return
+                    end
                     local H = math.round((List.AbsoluteContentSize.Y / Library.DPIScale) + 49)
                     if not Instant and Tabbox._LastTargetH == H and TabboxHolder.Size.Y.Offset == H then
                         return
@@ -8483,10 +8603,10 @@ function WindowBuilders.AttachTabBuilders(Window, Refs)
                 function Tab:UpdateCorners()
                     LeftCover.Visible = TabIndex ~= 1
                     RightCover.Visible = TabIndex ~= TotalButtons
-        
+
                     BottomCover.Position = UDim2.new(0, 0, 1, -WindowInfo.CornerRadius)
                     BottomCover.Size = UDim2.new(1, 0, 0, WindowInfo.CornerRadius)
-        
+
                     LeftCover.Size = UDim2.new(0, WindowInfo.CornerRadius, 1, 0)
                     RightCover.Size = UDim2.new(0, WindowInfo.CornerRadius, 1, 0)
                 end
@@ -8627,9 +8747,9 @@ function WindowBuilders.AttachTabBuilders(Window, Refs)
 
         function Tab:AddBanner(Info)
             Info = Info or {}
-            local Height   = Info.Height or 88
+            local Height = Info.Height or 88
             local AvatarId = Info.AvatarId
-            local Title    = Info.Title or ""
+            local Title = Info.Title or ""
 
             local Container = TabLeft.Parent
 
@@ -8687,10 +8807,10 @@ function WindowBuilders.AttachTabBuilders(Window, Refs)
             -- Banner offset
             local OFFSET = Height + 10
             local function ApplyOffset()
-                TabLeft.Position  = UDim2.new(0, 0, 0, OFFSET)
-                TabLeft.Size      = UDim2.new(0.5, -3, 1, -OFFSET)
+                TabLeft.Position = UDim2.new(0, 0, 0, OFFSET)
+                TabLeft.Size = UDim2.new(0.5, -3, 1, -OFFSET)
                 TabRight.Position = UDim2.new(1, 0, 0, OFFSET)
-                TabRight.Size     = UDim2.new(0.5, -3, 1, -OFFSET)
+                TabRight.Size = UDim2.new(0.5, -3, 1, -OFFSET)
             end
             ApplyOffset()
 
@@ -8701,17 +8821,30 @@ function WindowBuilders.AttachTabBuilders(Window, Refs)
             end
 
             return {
-                Banner     = Banner,
+                Banner = Banner,
                 TitleLabel = TitleLabel,
-                SetTitle   = function(_, text) TitleLabel.Text = text end,
+                SetTitle = function(_, text)
+                    TitleLabel.Text = text
+                end,
             }
         end
 
-        BindTabMethodsAndEvents(Tab, Name, TabRow, TabButton, TabIndicator, TabLabel, TabIcon, TabButtonData, TabContainer, function()
-            Library:DestroyCollection(Tab.DependencyGroupboxes)
-            Library:DestroyTableValues(Tab.Tabboxes)
-            Library:DestroyTableValues(Tab.Groupboxes)
-        end)
+        BindTabMethodsAndEvents(
+            Tab,
+            Name,
+            TabRow,
+            TabButton,
+            TabIndicator,
+            TabLabel,
+            TabIcon,
+            TabButtonData,
+            TabContainer,
+            function()
+                Library:DestroyCollection(Tab.DependencyGroupboxes)
+                Library:DestroyTableValues(Tab.Tabboxes)
+                Library:DestroyTableValues(Tab.Groupboxes)
+            end
+        )
 
         return Tab
     end
@@ -8811,7 +8944,17 @@ function WindowBuilders.AttachTabBuilders(Window, Refs)
         Tab.Container = TabContainer
         setmetatable(Tab, BaseGroupbox)
 
-        BindTabMethodsAndEvents(Tab, Name, TabRow, TabButton, TabIndicator, TabLabel, TabIcon, TabButtonData, TabContainer)
+        BindTabMethodsAndEvents(
+            Tab,
+            Name,
+            TabRow,
+            TabButton,
+            TabIndicator,
+            TabLabel,
+            TabIcon,
+            TabButtonData,
+            TabContainer
+        )
 
         return Tab
     end
@@ -8853,8 +8996,8 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
             local Blur
             local Success = pcall(function()
                 Blur = Instance.new("UIBlur")
-                Blur.Strength = Enum.UIBlurStrength.Light
-                Blur.Transparency = 0.25
+                Blur.Strength = Enum.UIBlurStrength.Heavy
+                Blur.Transparency = 0
                 Blur.Parent = DialogOverlay
             end)
             if not Success and Blur then
@@ -8862,9 +9005,13 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
             end
         end
         if DialogVisible then
-            TweenService:Create(DialogOverlay, Library.TweenInfo, {
-                BackgroundTransparency = Info.BackdropTransparency,
-            }):Play()
+            if Info.InstantTransition then
+                DialogOverlay.BackgroundTransparency = Info.BackdropTransparency
+            else
+                TweenService:Create(DialogOverlay, Library.TweenInfo, {
+                    BackgroundTransparency = Info.BackdropTransparency,
+                }):Play()
+            end
         end
 
         DialogFrame = New("TextButton", {
@@ -8891,12 +9038,12 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
             Parent = DialogFrame,
         })
         DialogScale = New("UIScale", {
-            Scale = Library.DPIScale * 0.95,
+            Scale = Library.DPIScale * (Info.InstantTransition and 1 or 0.95),
             Parent = DialogFrame,
         })
-        if DialogVisible then
+        if DialogVisible and not Info.InstantTransition then
             TweenService:Create(DialogScale, Library.TweenInfo, {
-                Scale = Library.DPIScale
+                Scale = Library.DPIScale,
             }):Play()
         end
         New("UIPadding", {
@@ -9015,7 +9162,7 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
             PaddingBottom = UDim.new(0, 5),
             Parent = DialogContainer,
         })
-        
+
         local _Sep2 = New("Frame", {
             BackgroundColor3 = "OutlineColor",
             BackgroundTransparency = 0,
@@ -9037,7 +9184,8 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
         New("UIListLayout", {
             Padding = UDim.new(0, 8),
             FillDirection = Enum.FillDirection.Horizontal,
-            HorizontalAlignment = Info.ButtonsSide == "Left" and Enum.HorizontalAlignment.Left or Enum.HorizontalAlignment.Right,
+            HorizontalAlignment = Info.ButtonsSide == "Left" and Enum.HorizontalAlignment.Left
+                or Enum.HorizontalAlignment.Right,
             Wraps = true,
             SortOrder = Enum.SortOrder.LayoutOrder,
             Parent = ButtonsHolder,
@@ -9087,7 +9235,8 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
             DescriptionLabel.Visible = HasDescription
             HeaderContainer.Visible = HasTitle or HasDescription
             if HasDescription then
-                local _DescX, DescY = Library:GetTextBounds(DescriptionLabel.Text, Library.Scheme.Font, 14, TargetWidth - 30)
+                local _DescX, DescY =
+                    Library:GetTextBounds(DescriptionLabel.Text, Library.Scheme.Font, 14, TargetWidth - 30)
                 DescriptionLabel.Size = UDim2.new(1, 0, 0, DescY)
             end
 
@@ -9142,15 +9291,19 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
             Window.ActiveDialog = Dialog
             Library.ActiveDialog = Dialog
             DialogOverlay.Visible = true
-            DialogOverlay.BackgroundTransparency = 1
-            DialogScale.Scale = Library.DPIScale * 0.95
-
-            TweenService:Create(DialogOverlay, Library.TweenInfo, {
-                BackgroundTransparency = Info.BackdropTransparency,
-            }):Play()
-            TweenService:Create(DialogScale, Library.TweenInfo, {
-                Scale = Library.DPIScale
-            }):Play()
+            if Info.InstantTransition then
+                DialogOverlay.BackgroundTransparency = Info.BackdropTransparency
+                DialogScale.Scale = Library.DPIScale
+            else
+                DialogOverlay.BackgroundTransparency = 1
+                DialogScale.Scale = Library.DPIScale * 0.95
+                TweenService:Create(DialogOverlay, Library.TweenInfo, {
+                    BackgroundTransparency = Info.BackdropTransparency,
+                }):Play()
+                TweenService:Create(DialogScale, Library.TweenInfo, {
+                    Scale = Library.DPIScale,
+                }):Play()
+            end
 
             if Info.OnShow then
                 Library:SafeCallback(Info.OnShow, Dialog)
@@ -9169,16 +9322,21 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
             if Library.ActiveDialog == Dialog then
                 Library.ActiveDialog = nil
             end
-            DialogCloseTween = TweenService:Create(DialogScale, Library.TweenInfo, { Scale = 0.95 })
-            TweenService:Create(DialogOverlay, Library.TweenInfo, { BackgroundTransparency = 1 }):Play()
-            DialogCloseTween:Play()
-            
-            task.delay(Library.TweenInfo.Time, function()
-                if DialogDestroyed or Dialog.Visible then
-                    return
-                end
+            if Info.InstantTransition then
                 DialogOverlay.Visible = false
-            end)
+            else
+                DialogCloseTween =
+                    TweenService:Create(DialogScale, Library.TweenInfo, { Scale = Library.DPIScale * 0.95 })
+                TweenService:Create(DialogOverlay, Library.TweenInfo, { BackgroundTransparency = 1 }):Play()
+                DialogCloseTween:Play()
+
+                task.delay(Library.TweenInfo.Time, function()
+                    if DialogDestroyed or Dialog.Visible then
+                        return
+                    end
+                    DialogOverlay.Visible = false
+                end)
+            end
 
             if Info.OnDismiss then
                 Library:SafeCallback(Info.OnDismiss, Dialog)
@@ -9270,7 +9428,8 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
 
             BtnWrap.Variant = NewVariant
             BtnWrap.ActiveColor = BtnColor
-            BtnWrap.HoverColor = NewVariant == "Ghost" and Library.Scheme.MainColor or Library:GetBetterColor(BtnColor, 10)
+            BtnWrap.HoverColor = NewVariant == "Ghost" and Library.Scheme.MainColor
+                or Library:GetBetterColor(BtnColor, 10)
             BtnWrap.TextBtn.BackgroundColor3 = BtnColor
             BtnWrap.Label.TextColor3 = TextColor
             if BtnWrap.Icon then
@@ -9297,10 +9456,10 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
                 ZIndex = 9002,
                 Parent = ButtonsHolder,
             })
-            
+
             local BtnColor = "MainColor"
             local Variant = ButtonInfo.Variant or "Primary"
-            
+
             if Variant == "Primary" then
                 BtnColor = "FontColor"
             elseif Variant == "Destructive" then
@@ -9335,7 +9494,7 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
             elseif Variant == "Destructive" then
                 TextColor = Color3.new(1, 1, 1)
             end
-            
+
             local BtnLabel = New("TextLabel", {
                 BackgroundTransparency = 1,
                 Size = UDim2.fromScale(1, 1),
@@ -9388,7 +9547,8 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
 
             local IsActive = WaitTime <= 0
             local ActiveColor = typeof(BtnColor) == "Color3" and BtnColor or Library.Scheme[BtnColor]
-            local HoverColor = Variant == "Ghost" and Library.Scheme.MainColor or Library:GetBetterColor(ActiveColor, 10)
+            local HoverColor = Variant == "Ghost" and Library.Scheme.MainColor
+                or Library:GetBetterColor(ActiveColor, 10)
 
             local ButtonWrap = {
                 Container = ButtonContainer,
@@ -9413,24 +9573,30 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
                             TweenService:Create(BtnIcon, Library.TweenInfo, { ImageTransparency = 0 }):Play()
                         end
                     end
-                end
+                end,
             }
 
             TextBtn.MouseEnter:Connect(function()
-                if not IsActive then return end
+                if not IsActive then
+                    return
+                end
                 TweenService:Create(TextBtn, Library.TweenInfo, {
-                    BackgroundColor3 = ButtonWrap.HoverColor
+                    BackgroundColor3 = ButtonWrap.HoverColor,
                 }):Play()
             end)
             TextBtn.MouseLeave:Connect(function()
-                if not IsActive then return end
+                if not IsActive then
+                    return
+                end
                 TweenService:Create(TextBtn, Library.TweenInfo, {
-                    BackgroundColor3 = ButtonWrap.ActiveColor
+                    BackgroundColor3 = ButtonWrap.ActiveColor,
                 }):Play()
             end)
 
             TextBtn.MouseButton1Click:Connect(function()
-                if not IsActive then return end
+                if not IsActive then
+                    return
+                end
                 if ButtonInfo.Callback then
                     ButtonInfo.Callback(Dialog)
                 end
@@ -9441,14 +9607,14 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
 
             if WaitTime > 0 then
                 TweenService:Create(ProgressBar, TweenInfo.new(WaitTime, Enum.EasingStyle.Linear), {
-                    Size = UDim2.new(1, 0, 0, 2)
+                    Size = UDim2.new(1, 0, 0, 2),
                 }):Play()
-                
+
                 task.delay(WaitTime, function()
                     ButtonWrap:SetDisabled(false)
                     if ProgressBar then
                         TweenService:Create(ProgressBar, Library.TweenInfo, {
-                            BackgroundTransparency = 1
+                            BackgroundTransparency = 1,
                         }):Play()
                     end
                 end)
@@ -9462,7 +9628,9 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
         end
 
         for BIdx, BInfo in (Info.FooterButtons or {}) do
-            if type(BIdx) == "number" and BInfo.Id then BIdx = BInfo.Id end
+            if type(BIdx) == "number" and BInfo.Id then
+                BIdx = BInfo.Id
+            end
             Dialog:AddFooterButton(BIdx, BInfo)
         end
 
@@ -9471,7 +9639,7 @@ function WindowBuilders.AttachDialogBuilder(Window, Refs)
         Library.Dialogues[Idx] = Dialog
 
         Dialog:Resize()
-        
+
         if DialogVisible then
             Window.ActiveDialog = Dialog
             Library.ActiveDialog = Dialog
@@ -9506,7 +9674,7 @@ function Library:CreateWindow(WindowInfo)
         WindowInfo.Font = Font.fromEnum((WindowInfo.Font :: any) :: Enum.Font)
     end
     WindowInfo.CornerRadius = math.min(WindowInfo.CornerRadius, 20)
-    
+
     -- Aliases
     if WindowInfo.Compact ~= nil then
         WindowInfo.SidebarCompacted = WindowInfo.Compact
@@ -9552,8 +9720,16 @@ function Library:CreateWindow(WindowInfo)
     local dragCleanups = {}
 
     do
-        if not (Library.KeybindFrame and Library.KeybindFrame.Parent and Library.KeybindContainer and Library.KeybindContainer.Parent) then
-            Library.KeybindFrame, Library.KeybindContainer = Library:AddDraggableMenu("", "rbxassetid://100756641241894")
+        if
+            not (
+                Library.KeybindFrame
+                and Library.KeybindFrame.Parent
+                and Library.KeybindContainer
+                and Library.KeybindContainer.Parent
+            )
+        then
+            Library.KeybindFrame, Library.KeybindContainer =
+                Library:AddDraggableMenu("", "rbxassetid://100756641241894")
             Library.KeybindFrame.AnchorPoint = Vector2.new(0, 0.5)
             Library.KeybindFrame.Position = UDim2.new(0, 6, 0.5, 0)
             Library.KeybindFrame.Visible = false
@@ -9761,13 +9937,16 @@ function Library:CreateWindow(WindowInfo)
                 Parent = MainFrame,
             })
 
-            table.insert(dragCleanups, Library:MakeResizable(MainFrame, ResizeButton, function()
-                if Window then
-                    Window:ForEachTab(function(_, Tab)
-                        Tab:Resize(true)
-                    end)
-                end
-            end))
+            table.insert(
+                dragCleanups,
+                Library:MakeResizable(MainFrame, ResizeButton, function()
+                    if Window then
+                        Window:ForEachTab(function(_, Tab)
+                            Tab:Resize(true)
+                        end)
+                    end
+                end)
+            )
 
             New("ImageLabel", {
                 Image = BuiltinIcons.Resize.Url,
@@ -9944,7 +10123,7 @@ function Library:CreateWindow(WindowInfo)
     if WindowInfo.BackgroundImage then
         function Window:SetBackgroundImage(Image: string)
             assert(typeof(Image) == "string", "Expected string for Image got: " .. typeof(Image))
-    
+
             BackgroundImage.Image = Image
             WindowInfo.BackgroundImage = Image
         end
@@ -10221,7 +10400,8 @@ function Library:CreateWindow(WindowInfo)
     end
 
     if WindowInfo.EnableSidebarResize then
-        local Threshold = (WindowInfo.MinSidebarWidth + WindowInfo.SidebarCompactWidth) * WindowInfo.SidebarCollapseThreshold
+        local Threshold = (WindowInfo.MinSidebarWidth + WindowInfo.SidebarCompactWidth)
+            * WindowInfo.SidebarCollapseThreshold
         local StartWidth
 
         local SidebarGrabber = New("TextButton", {
@@ -10234,35 +10414,38 @@ function Library:CreateWindow(WindowInfo)
             Parent = DividerLine,
         })
 
-        table.insert(dragCleanups, BindDragSession(SidebarGrabber, {
-            OnStart = function()
-                Library.CantDragForced = true
-                StartWidth = Window:GetSidebarWidth()
-            end,
-            OnEnd = function()
-                Library.CantDragForced = false
-                TweenService:Create(DividerLine, Library.TweenInfo, {
-                    BackgroundColor3 = Library.Scheme.OutlineColor,
-                }):Play()
-            end,
-            ShouldCancel = function()
-                return not Library.Toggled or not (ScreenGui and ScreenGui.Parent)
-            end,
-            OnMove = function(Delta)
-                local Width = StartWidth + Delta.X
+        table.insert(
+            dragCleanups,
+            BindDragSession(SidebarGrabber, {
+                OnStart = function()
+                    Library.CantDragForced = true
+                    StartWidth = Window:GetSidebarWidth()
+                end,
+                OnEnd = function()
+                    Library.CantDragForced = false
+                    TweenService:Create(DividerLine, Library.TweenInfo, {
+                        BackgroundColor3 = Library.Scheme.OutlineColor,
+                    }):Play()
+                end,
+                ShouldCancel = function()
+                    return not Library.Toggled or not (ScreenGui and ScreenGui.Parent)
+                end,
+                OnMove = function(Delta)
+                    local Width = StartWidth + Delta.X
 
-                if WindowInfo.DisableCompactingSnap then
-                    Window:SetSidebarWidth(Width)
-                    return
-                end
+                    if WindowInfo.DisableCompactingSnap then
+                        Window:SetSidebarWidth(Width)
+                        return
+                    end
 
-                if Width > Threshold then
-                    Window:SetSidebarWidth(math.max(Width, WindowInfo.MinSidebarWidth))
-                else
-                    Window:SetSidebarWidth(WindowInfo.SidebarCompactWidth)
-                end
-            end,
-        }))
+                    if Width > Threshold then
+                        Window:SetSidebarWidth(math.max(Width, WindowInfo.MinSidebarWidth))
+                    else
+                        Window:SetSidebarWidth(WindowInfo.SidebarCompactWidth)
+                    end
+                end,
+            })
+        )
     end
     if WindowInfo.EnableCompacting and WindowInfo.SidebarCompacted then
         Window:SetSidebarWidth(WindowInfo.SidebarCompactWidth)
@@ -10285,7 +10468,7 @@ function Library:CreateWindow(WindowInfo)
         WindowToggleButton = Library:AddDraggableButton("", function()
             Window:Toggle()
         end, true)
-        
+
         local toggleIcon = WindowInfo.ToggleIcon or WindowInfo.Icon
         if toggleIcon then
             local resolvedToggleIcon = if tonumber(toggleIcon)
@@ -10293,7 +10476,7 @@ function Library:CreateWindow(WindowInfo)
                 else toggleIcon
             WindowToggleButton:SetIcon(resolvedToggleIcon, ButtonSize)
         end
-        
+
         local IconImage = WindowToggleButton.Button:FindFirstChildWhichIsA("ImageLabel")
         if IconImage then
             IconImage.ImageColor3 = Color3.new(1, 1, 1)
@@ -10315,7 +10498,11 @@ function Library:CreateWindow(WindowInfo)
         isReadyCompleted = true
         Window.Ready = true
 
-        if typeof(readyFallbackThread) == "thread" and readyFallbackThread ~= coroutine.running() and coroutine.status(readyFallbackThread) ~= "dead" then
+        if
+            typeof(readyFallbackThread) == "thread"
+            and readyFallbackThread ~= coroutine.running()
+            and coroutine.status(readyFallbackThread) ~= "dead"
+        then
             pcall(task.cancel, readyFallbackThread)
         end
         readyFallbackThread = nil
@@ -10331,7 +10518,13 @@ function Library:CreateWindow(WindowInfo)
 
     function Window:SetAutoShow(enabled)
         Window._PendingAutoShow = enabled == true
-        if Window._PendingAutoShow and isReadyCompleted and not Window.Destroyed and not Library.Unloaded and not Window.Visible then
+        if
+            Window._PendingAutoShow
+            and isReadyCompleted
+            and not Window.Destroyed
+            and not Library.Unloaded
+            and not Window.Visible
+        then
             Window:Show()
         end
     end
@@ -10345,7 +10538,11 @@ function Library:CreateWindow(WindowInfo)
         local imageAssets = {}
         if ScreenGui and ScreenGui.Parent then
             for _, descendant in ScreenGui:GetDescendants() do
-                if (descendant:IsA("ImageLabel") or descendant:IsA("ImageButton")) and type(descendant.Image) == "string" and descendant.Image ~= "" then
+                if
+                    (descendant:IsA("ImageLabel") or descendant:IsA("ImageButton"))
+                    and type(descendant.Image) == "string"
+                    and descendant.Image ~= ""
+                then
                     table.insert(imageAssets, descendant)
                 end
             end
