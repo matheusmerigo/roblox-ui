@@ -1,6 +1,10 @@
+# Roblox UI
+
+Luau UI library for Roblox.
+
 ## Structure
 
 | Path | Purpose |
 | --- | --- |
-| `UI/Library.lua` | UI library |
-| `UI/Save Manager.lua` | Configuration save/load manager |
+| `Library.lua` | Core UI library |
+| `Save Manager.lua` | Configuration save manager |
