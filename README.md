@@ -6,5 +6,5 @@ Luau UI library for Roblox.
 
 | Path | Purpose |
 | --- | --- |
-| `Library.lua` | Core UI library |
-| `Save Manager.lua` | Configuration save manager |
+| `library.lua` | Core UI library |
+| `save-manager.lua` | Configuration save manager |
