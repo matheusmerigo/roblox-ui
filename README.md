@@ -1,7 +1,3 @@
-# Roblox UI Library
-
-Minimal Luau UI library and Potassium workspace sync script.
-
 ## Tools & Stack
 
 - Lua / Luau (Roblox)
